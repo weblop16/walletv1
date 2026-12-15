@@ -236,8 +236,8 @@ export type TelegramInviteLinkMode = 'miniapp' | 'bot_start' | 'web';
 
 export function getDefaultTelegramBotUsername(): string {
   const rawBot =
-    (import.meta.env.VITE_TELEGRAM_BOT_USERNAME as string | undefined) || 'GramWs_bot';
-  return rawBot.replace(/^@/, '').trim() || 'GramWs_bot';
+    (import.meta.env.VITE_TELEGRAM_BOT_USERNAME as string | undefined) || 'walletwebapp_bot';
+  return rawBot.replace(/^@/, '').trim() || 'walletwebapp_bot';
 }
 
 export function getDefaultTelegramAppShortName(): string {
@@ -254,7 +254,7 @@ export function getInviteLink(
 ): string {
   const botUsername =
     (options?.botUsername || getDefaultTelegramBotUsername()).replace(/^@/, '').trim() ||
-    'GramWs_bot';
+    'walletwebapp_bot';
   if (options?.mode === 'bot_start') {
     return `https://t.me/${botUsername}?start=${encodeURIComponent(referralCode)}`;
   }

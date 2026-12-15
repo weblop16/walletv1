@@ -70,8 +70,8 @@ function getBotUsername(): string {
   const raw =
     process.env.VITE_TELEGRAM_BOT_USERNAME ||
     process.env.TELEGRAM_BOT_USERNAME ||
-    'GramWs_bot';
-  return raw.replace(/^@/, '').trim() || 'GramWs_bot';
+    'walletwebapp_bot';
+  return raw.replace(/^@/, '').trim() || 'walletwebapp_bot';
 }
 
 function getAppShortName(): string {

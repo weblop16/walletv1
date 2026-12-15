@@ -334,7 +334,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                 <div className="text-[12px] text-[#6B7280] truncate">
                   {isTelegramUser
                     ? isTelegramSynced
-                      ? `Live sync via @${telegramBotUsername || 'GramWs_bot'} · ${referralCode || ''}`
+                      ? `Live sync via @${telegramBotUsername || 'walletwebapp_bot'} · ${referralCode || ''}`
                       : referralCode
                       ? `Referral code: ${referralCode}`
                       : 'Telegram Mini App connected'
