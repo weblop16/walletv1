@@ -241,7 +241,7 @@ export function getDefaultTelegramBotUsername(): string {
 }
 
 export function getDefaultTelegramAppShortName(): string {
-  return ((import.meta.env.VITE_TELEGRAM_APP_SHORT_NAME as string | undefined) ?? 'app').trim();
+  return ((import.meta.env.VITE_TELEGRAM_APP_SHORT_NAME as string | undefined) ?? '').trim();
 }
 
 export function getInviteLink(

@@ -78,7 +78,7 @@ function getAppShortName(): string {
   return (
     process.env.VITE_TELEGRAM_APP_SHORT_NAME ||
     process.env.TELEGRAM_APP_SHORT_NAME ||
-    'app'
+    ''
   ).trim();
 }
 

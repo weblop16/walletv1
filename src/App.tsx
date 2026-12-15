@@ -284,6 +284,7 @@ export default function App() {
   const [localReferralCode] = useState<string>(() => getOrCreateLocalReferralCode());
   const [localReferredByCode, setLocalReferredByCode] = useState<string>(() => getLocalClaimedReferral());
   const [claimBanner, setClaimBanner] = useState('');
+  const [tgBotConfigLoaded, setTgBotConfigLoaded] = useState(false);
   const [tgBotConfig, setTgBotConfig] = useState<TelegramBotPublicConfig>(() => ({
     botUsername: getDefaultTelegramBotUsername(),
     appShortName: getDefaultTelegramAppShortName(),
@@ -331,6 +332,7 @@ export default function App() {
 
     void fetchTelegramBotConfig().then((cfg) => {
       setTgBotConfig(cfg);
+      setTgBotConfigLoaded(true);
     });
   }, []);
 
@@ -710,6 +712,25 @@ export default function App() {
     tgProfile.isTelegram,
     tgProfile.telegramId,
     tgBotConfig.telegramServerAuthEnabled,
+  ]);
+
+  useEffect(() => {
+    if (
+      !tgBotConfigLoaded ||
+      tgBotConfig.telegramServerAuthEnabled ||
+      !wallet.hasWallet ||
+      !pendingReferralCode ||
+      activeReferredByCode ||
+      pendingReferralCode === activeReferralCode
+    ) {
+      return;
+    }
+    void handleClaimManualCode(pendingReferralCode);
+  }, [
+    tgBotConfigLoaded,
+    tgBotConfig.telegramServerAuthEnabled,
+    wallet.hasWallet,
+    pendingReferralCode,
   ]);
 
   useEffect(() => {
