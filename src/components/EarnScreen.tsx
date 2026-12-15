@@ -3,8 +3,6 @@ import {
   ArrowLeft,
   Check,
   Copy,
-  ExternalLink,
-  Link2,
   Send as SendIcon,
   Sparkles,
   Users,
@@ -15,7 +13,6 @@ import {
   buildTelegramShareUrl,
   getInviteLink,
   getWebInviteLink,
-  openInExternalBrowser,
   shareViaTelegramOrBrowser,
   TelegramInviteLinkMode,
   triggerHaptic,
@@ -26,19 +23,14 @@ interface EarnScreenProps {
   referralCode: string;
   referredByCode: string;
   pendingReferralCode: string;
-  isCloudConnected: boolean;
-  isConnectingCloud: boolean;
-  cloudError: string;
   isInsideTelegram: boolean;
   telegramId: number | null;
   telegramHandle: string;
   telegramBotUsername: string;
   telegramAppShortName: string;
-  telegramServerAuthEnabled: boolean;
   isTelegramSynced: boolean;
   showBackButton?: boolean;
   onBack: () => void;
-  onConnectCloud: () => Promise<void>;
   onClaimManualCode: (code: string) => Promise<{ claimed: boolean; reason?: string; referrerName?: string }>;
 }
 
@@ -47,19 +39,14 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
   referralCode,
   referredByCode,
   pendingReferralCode,
-  isCloudConnected,
-  isConnectingCloud,
-  cloudError,
   isInsideTelegram,
   telegramId,
   telegramHandle,
   telegramBotUsername,
   telegramAppShortName,
-  telegramServerAuthEnabled,
   isTelegramSynced,
   showBackButton = true,
   onBack,
-  onConnectCloud,
   onClaimManualCode,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -72,7 +59,6 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
   const effectiveCode =
     referralCode || (telegramId ? buildTelegramReferralCode(telegramId) : '');
   const hasInviteLink = Boolean(effectiveCode);
-  const isLiveVerifiedSync = isTelegramSynced || isCloudConnected;
 
   const inviteLink = effectiveCode
     ? linkMode === 'web'
@@ -93,10 +79,7 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
   const progressPct = (count / maxFriends) * 100;
 
   const handleCopy = async () => {
-    if (!hasInviteLink) {
-      await onConnectCloud();
-      return;
-    }
+    if (!hasInviteLink) return;
     triggerHaptic('light');
     try {
       await navigator.clipboard.writeText(inviteLink);
@@ -108,10 +91,7 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
   };
 
   const handleInviteFriends = async () => {
-    if (!hasInviteLink) {
-      await onConnectCloud();
-      return;
-    }
+    if (!hasInviteLink) return;
     triggerHaptic('medium');
     const result = await shareViaTelegramOrBrowser(inviteLink, shareMessage);
     if (result === 'copied') {
@@ -199,63 +179,6 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
         </section>
       )}
 
-      {/* Pending / Sync Setup Prompt when not yet verified in Telegram or Cloud */}
-      {!isLiveVerifiedSync && (
-        <section className="bg-white rounded-[20px] p-4 shadow-[0_1px_3px_rgba(16,24,40,0.05)] border border-[#2393F8]/25 space-y-3">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-full bg-[#EBF5FF] text-[#2393F8] flex items-center justify-center shrink-0">
-              <Link2 className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-[15px] font-semibold text-[#111827]">
-                {pendingReferralCode
-                  ? `Claim Telegram invite ${pendingReferralCode}`
-                  : isInsideTelegram
-                  ? `Telegram profile ready (${telegramHandle || 'Telegram'})`
-                  : 'Connect to unlock your Telegram link'}
-              </h3>
-              <p className="text-[13px] text-[#6B7280] leading-snug mt-0.5">
-                {isInsideTelegram && !telegramServerAuthEnabled
-                  ? 'Your personal Telegram link is active below. Connect Google in browser or add your bot token on the server to verify cross-user +9 USDT payouts automatically.'
-                  : pendingReferralCode
-                  ? 'Sign in with Google to verify your invite and credit +9 USDT to both wallets.'
-                  : 'Sign in with Google to bind your unique referral link and credit +9 USDT automatically when friends join.'}
-              </p>
-            </div>
-          </div>
-
-          {cloudError && <p className="text-xs text-red-600">{cloudError}</p>}
-
-          {!isInsideTelegram ? (
-            <button
-              type="button"
-              disabled={isConnectingCloud}
-              onClick={onConnectCloud}
-              className="w-full h-11 rounded-[12px] bg-[#2393F8] hover:bg-[#1B84E3] disabled:bg-[#74BDFC] text-white text-[14.5px] font-semibold transition-colors cursor-pointer"
-            >
-              {isConnectingCloud ? 'Connecting...' : 'Sign in with Google to activate'}
-            </button>
-          ) : (
-            <div className="flex flex-col sm:flex-row gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  openInExternalBrowser(
-                    pendingReferralCode
-                      ? `${window.location.origin}/?startapp=${encodeURIComponent(pendingReferralCode)}`
-                      : window.location.href
-                  )
-                }
-                className="flex-1 h-10 rounded-[12px] bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#111827] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Open in Browser to sync with Google</span>
-              </button>
-            </div>
-          )}
-        </section>
-      )}
-
       {/* Invite Link Card */}
       <section className="bg-white rounded-[20px] p-4 shadow-[0_1px_3px_rgba(16,24,40,0.05)] border border-black/[0.04] space-y-2.5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -288,35 +211,27 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
           )}
         </div>
 
-        {hasInviteLink ? (
-          <>
-            <div className="flex items-center justify-between gap-3">
-              <div className="text-[13.5px] text-[#2393F8] font-medium break-all leading-snug">
-                {inviteLink}
-              </div>
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="w-10 h-10 rounded-full bg-[#EBF5FF] hover:bg-[#DBEAFE] text-[#2393F8] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                aria-label="Copy invite link"
-              >
-                {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-              </button>
-            </div>
-            <div className="text-[11.5px] text-[#6B7280]">
-              Connected bot: <span className="font-semibold text-[#111827]">@{telegramBotUsername}</span> · Code:{' '}
-              <span className="font-mono text-[#111827]">{effectiveCode}</span>
-            </div>
-          </>
-        ) : (
-          <div className="text-[13.5px] text-[#9CA3AF]">
-            Open inside Telegram or sign in above to unlock your personal Telegram referral link.
+        <div className="flex items-center justify-between gap-3">
+          <div className="text-[13.5px] text-[#2393F8] font-medium break-all leading-snug">
+            {inviteLink}
           </div>
-        )}
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="w-10 h-10 rounded-full bg-[#EBF5FF] hover:bg-[#DBEAFE] text-[#2393F8] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            aria-label="Copy invite link"
+          >
+            {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+          </button>
+        </div>
+        <div className="text-[11.5px] text-[#6B7280]">
+          Connected bot: <span className="font-semibold text-[#111827]">@{telegramBotUsername}</span> · Code:{' '}
+          <span className="font-mono text-[#111827]">{effectiveCode}</span>
+        </div>
       </section>
 
-      {/* Claim Friend's Code Box (when verified sync active and not yet referred) */}
-      {isLiveVerifiedSync && !referredByCode && (
+      {/* Claim Friend's Code Box */}
+      {!referredByCode ? (
         <section className="bg-white rounded-[20px] p-4 shadow-[0_1px_3px_rgba(16,24,40,0.05)] border border-black/[0.04]">
           <form onSubmit={handleManualClaim} className="space-y-2.5">
             <label htmlFor="manual-ref-code" className="block text-[13px] font-medium text-[#6B7280]">
@@ -346,9 +261,7 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
             )}
           </form>
         </section>
-      )}
-
-      {isLiveVerifiedSync && referredByCode && (
+      ) : (
         <div className="px-1 flex items-center gap-1.5 text-xs font-medium text-emerald-700">
           <Sparkles className="w-3.5 h-3.5" />
           <span>Joined with invite code {referredByCode} (+9 USDT claimed)</span>
@@ -414,14 +327,14 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
         <div className="text-center text-xs font-medium text-[#2393F8]">{sharedNotice}</div>
       )}
 
-      {isInsideTelegram || !hasInviteLink ? (
+      {isInsideTelegram ? (
         <button
           type="button"
           onClick={handleInviteFriends}
           className="w-full h-[52px] rounded-[14px] bg-[#2393F8] hover:bg-[#1B84E3] active:scale-[0.99] text-white font-semibold text-[16px] transition-all cursor-pointer shadow-sm inline-flex items-center justify-center gap-2"
         >
           <SendIcon className="w-4 h-4" />
-          <span>{hasInviteLink ? 'Invite friends on Telegram' : 'Sign in & Invite friends'}</span>
+          <span>Invite friends on Telegram</span>
         </button>
       ) : (
         <div className="grid grid-cols-2 gap-2.5">

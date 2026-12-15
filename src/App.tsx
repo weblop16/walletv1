@@ -56,8 +56,6 @@ import {
   ensureCloudWallet,
   getPendingReferralCode,
   savePendingReferralCode,
-  signInWithGoogleForReferrals,
-  signOutFromCloud,
   subscribeToInvites,
   syncCloudBalances,
   syncCloudProfile,
@@ -79,9 +77,41 @@ import {
   getTelegramWebApp,
   initTelegramWebApp,
   isInsideTelegramClient,
-  openInExternalBrowser,
   triggerHaptic,
 } from './utils/telegram';
+
+const LOCAL_REF_CODE_KEY = 'gram_wallet_local_ref_code_v1';
+const LOCAL_CLAIMED_REF_KEY = 'gram_wallet_local_claimed_ref_v1';
+
+function getOrCreateLocalReferralCode(): string {
+  try {
+    const existing = localStorage.getItem(LOCAL_REF_CODE_KEY);
+    if (existing && /^ref_[a-zA-Z0-9_-]{4,36}$/.test(existing)) {
+      return existing;
+    }
+    const generated = `ref_${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(LOCAL_REF_CODE_KEY, generated);
+    return generated;
+  } catch {
+    return 'ref_gramwallet';
+  }
+}
+
+function getLocalClaimedReferral(): string {
+  try {
+    return localStorage.getItem(LOCAL_CLAIMED_REF_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveLocalClaimedReferral(code: string): void {
+  try {
+    localStorage.setItem(LOCAL_CLAIMED_REF_KEY, code);
+  } catch {
+    // Ignore storage quota issues
+  }
+}
 
 const BASE_STORAGE_KEY = 'gram_wallet_state_v2';
 
@@ -251,8 +281,8 @@ export default function App() {
     if (detected) savePendingReferralCode(detected);
     return detected || getPendingReferralCode();
   });
-  const [isConnectingCloud, setIsConnectingCloud] = useState(false);
-  const [cloudError, setCloudError] = useState('');
+  const [localReferralCode] = useState<string>(() => getOrCreateLocalReferralCode());
+  const [localReferredByCode, setLocalReferredByCode] = useState<string>(() => getLocalClaimedReferral());
   const [claimBanner, setClaimBanner] = useState('');
   const [tgBotConfig, setTgBotConfig] = useState<TelegramBotPublicConfig>(() => ({
     botUsername: getDefaultTelegramBotUsername(),
@@ -538,9 +568,7 @@ export default function App() {
         }
       } catch (err) {
         if (!cancelled) {
-          setCloudError(
-            err instanceof Error ? err.message : 'Unable to sync wallet with cloud.'
-          );
+          console.warn('Unable to sync wallet with cloud:', err);
         }
       }
     };
@@ -1055,36 +1083,23 @@ export default function App() {
     }
   };
 
-  const handleConnectCloud = async () => {
-    setCloudError('');
-    setIsConnectingCloud(true);
-    try {
-      await signInWithGoogleForReferrals();
-      triggerHaptic('success');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      setCloudError(
-        msg.includes('popup-closed-by-user')
-          ? 'Sign-in cancelled. Tap again when ready.'
-          : 'Could not complete Google sign-in. Allow popups and try again.'
-      );
-    } finally {
-      setIsConnectingCloud(false);
-    }
-  };
-
-  const handleSignOutCloud = async () => {
-    await signOutFromCloud();
-    setWallet((prev) => ({ ...prev, invitedFriends: [] }));
-  };
-
   const handleClaimManualCode = async (code: string) => {
     const cleanCode = code.trim();
+    if (!/^ref_[a-zA-Z0-9_-]{4,36}$/.test(cleanCode)) {
+      return { claimed: false, reason: 'Invalid referral code format.' };
+    }
+    if (cleanCode === activeReferralCode) {
+      return { claimed: false, reason: 'You cannot claim your own referral code.' };
+    }
+    if (activeReferredByCode) {
+      return { claimed: false, reason: 'A referral bonus has already been claimed.' };
+    }
+
     const initData = getTelegramInitData();
 
     let res: { claimed: boolean; reason?: string; referrerName?: string } = {
       claimed: false,
-      reason: 'Sign in with Google or enable Telegram bot sync first.',
+      reason: 'Could not claim referral code.',
     };
 
     if (isInsideTelegramClient() && initData && tgSyncMeta.synced) {
@@ -1103,12 +1118,9 @@ export default function App() {
         setCloudMeta((m) => ({ ...m, referredByCode: cleanCode }));
       }
     } else {
-      return {
-        claimed: false,
-        reason: isInsideTelegramClient()
-          ? 'Open in browser to sign in with Google or configure TELEGRAM_BOT_TOKEN.'
-          : 'Please sign in with Google first.',
-      };
+      saveLocalClaimedReferral(cleanCode);
+      setLocalReferredByCode(cleanCode);
+      res = { claimed: true, referrerName: 'your friend' };
     }
 
     if (res.claimed) {
@@ -1322,8 +1334,10 @@ export default function App() {
   const activeReferralCode =
     tgSyncMeta.referralCode ||
     cloudMeta.referralCode ||
-    (tgProfile.telegramId ? buildTelegramReferralCode(tgProfile.telegramId) : '');
-  const activeReferredByCode = tgSyncMeta.referredByCode || cloudMeta.referredByCode;
+    (tgProfile.telegramId ? buildTelegramReferralCode(tgProfile.telegramId) : '') ||
+    localReferralCode;
+  const activeReferredByCode =
+    tgSyncMeta.referredByCode || cloudMeta.referredByCode || localReferredByCode;
   const inTelegram = Boolean(tgProfile.isTelegram && tgProfile.telegramId);
 
   const renderPendingReferralBanner = () => {
@@ -1346,7 +1360,7 @@ export default function App() {
       );
     }
 
-    if (pendingReferralCode && !cloudUser && !tgSyncMeta.synced && !activeReferredByCode) {
+    if (pendingReferralCode && !activeReferredByCode && pendingReferralCode !== activeReferralCode) {
       return (
         <div className="rounded-[18px] bg-white border border-[#2393F8]/25 p-3.5 shadow-[0_1px_3px_rgba(16,24,40,0.04)] flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -1354,26 +1368,15 @@ export default function App() {
               Telegram invite ready · +9.00 USDT
             </div>
             <div className="text-[12px] text-[#6B7280] truncate">
-              {inTelegram
-                ? `Open in browser to claim ${pendingReferralCode}`
-                : `Sign in with Google to claim ${pendingReferralCode}`}
+              Claim invite code {pendingReferralCode}
             </div>
           </div>
           <button
             type="button"
-            disabled={isConnectingCloud}
-            onClick={() => {
-              if (inTelegram) {
-                openInExternalBrowser(
-                  `${window.location.origin}/?startapp=${encodeURIComponent(pendingReferralCode)}`
-                );
-              } else {
-                void handleConnectCloud();
-              }
-            }}
-            className="h-9 px-3.5 rounded-xl bg-[#2393F8] hover:bg-[#1B84E3] disabled:bg-[#74BDFC] text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+            onClick={() => void handleClaimManualCode(pendingReferralCode)}
+            className="h-9 px-3.5 rounded-xl bg-[#2393F8] hover:bg-[#1B84E3] text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
           >
-            {isConnectingCloud ? 'Signing in...' : 'Claim +9 USDT'}
+            Claim +9 USDT
           </button>
         </div>
       );
@@ -1615,19 +1618,14 @@ export default function App() {
               referralCode={activeReferralCode}
               referredByCode={activeReferredByCode}
               pendingReferralCode={pendingReferralCode}
-              isCloudConnected={Boolean(cloudUser && cloudMeta.syncedUid)}
-              isConnectingCloud={isConnectingCloud}
-              cloudError={cloudError}
               isInsideTelegram={inTelegram}
               telegramId={tgProfile.telegramId}
               telegramHandle={tgProfile.handle}
               telegramBotUsername={tgBotConfig.botUsername}
               telegramAppShortName={tgBotConfig.appShortName}
-              telegramServerAuthEnabled={tgBotConfig.telegramServerAuthEnabled}
               isTelegramSynced={tgSyncMeta.synced}
               showBackButton={true}
               onBack={() => setActiveTab('wallet')}
-              onConnectCloud={handleConnectCloud}
               onClaimManualCode={handleClaimManualCode}
             />
           ) : (
@@ -1638,9 +1636,7 @@ export default function App() {
               isTelegramUser={inTelegram}
               isTelegramSynced={tgSyncMeta.synced}
               telegramBotUsername={tgBotConfig.botUsername}
-              cloudUserEmail={cloudUser?.email}
               referralCode={activeReferralCode}
-              isConnectingCloud={isConnectingCloud}
               settings={wallet.settings}
               onUpdateSettings={(partial) =>
                 setWallet((prev) => ({
@@ -1649,8 +1645,6 @@ export default function App() {
                 }))
               }
               onUpdateProfile={handleUpdateProfile}
-              onConnectCloud={handleConnectCloud}
-              onSignOutCloud={handleSignOutCloud}
               onResetWallet={handleResetWallet}
             />
           )}
@@ -1678,19 +1672,14 @@ export default function App() {
                 referralCode={activeReferralCode}
                 referredByCode={activeReferredByCode}
                 pendingReferralCode={pendingReferralCode}
-                isCloudConnected={Boolean(cloudUser && cloudMeta.syncedUid)}
-                isConnectingCloud={isConnectingCloud}
-                cloudError={cloudError}
                 isInsideTelegram={inTelegram}
                 telegramId={tgProfile.telegramId}
                 telegramHandle={tgProfile.handle}
                 telegramBotUsername={tgBotConfig.botUsername}
                 telegramAppShortName={tgBotConfig.appShortName}
-                telegramServerAuthEnabled={tgBotConfig.telegramServerAuthEnabled}
                 isTelegramSynced={tgSyncMeta.synced}
                 showBackButton={false}
                 onBack={() => setActiveTab('wallet')}
-                onConnectCloud={handleConnectCloud}
                 onClaimManualCode={handleClaimManualCode}
               />
             )}
@@ -1702,9 +1691,7 @@ export default function App() {
                 isTelegramUser={inTelegram}
                 isTelegramSynced={tgSyncMeta.synced}
                 telegramBotUsername={tgBotConfig.botUsername}
-                cloudUserEmail={cloudUser?.email}
                 referralCode={activeReferralCode}
-                isConnectingCloud={isConnectingCloud}
                 settings={wallet.settings}
                 onUpdateSettings={(partial) =>
                   setWallet((prev) => ({
@@ -1713,8 +1700,6 @@ export default function App() {
                   }))
                 }
                 onUpdateProfile={handleUpdateProfile}
-                onConnectCloud={handleConnectCloud}
-                onSignOutCloud={handleSignOutCloud}
                 onResetWallet={handleResetWallet}
               />
             )}

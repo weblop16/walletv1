@@ -2,15 +2,14 @@ import React, { useState } from 'react';
 import {
   Bell,
   ChevronRight,
-  Cloud,
   DollarSign,
   Eye,
   Globe,
   Grid,
-  LogOut,
   Pencil,
   RotateCcw,
   ScanFace,
+  Send,
   X,
 } from 'lucide-react';
 import { CurrencyCode, WalletSettings } from '../types/wallet';
@@ -22,14 +21,10 @@ interface ProfileScreenProps {
   isTelegramUser?: boolean;
   isTelegramSynced?: boolean;
   telegramBotUsername?: string;
-  cloudUserEmail?: string | null;
   referralCode?: string;
-  isConnectingCloud?: boolean;
   settings: WalletSettings;
   onUpdateSettings: (partial: Partial<WalletSettings>) => void;
   onUpdateProfile?: (username: string, handle: string) => void;
-  onConnectCloud?: () => void;
-  onSignOutCloud?: () => void;
   onResetWallet: () => void;
 }
 
@@ -66,14 +61,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   isTelegramUser = false,
   isTelegramSynced = false,
   telegramBotUsername,
-  cloudUserEmail,
   referralCode,
-  isConnectingCloud = false,
   settings,
   onUpdateSettings,
   onUpdateProfile,
-  onConnectCloud,
-  onSignOutCloud,
   onResetWallet,
 }) => {
   const [showCurrencyMenu, setShowCurrencyMenu] = useState(false);
@@ -312,70 +303,38 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         </div>
       </section>
 
-      {/* Telegram & Referral Sync Group */}
-      {(onConnectCloud || onSignOutCloud || isTelegramUser) && (
+      {/* Telegram & Referrals Group */}
+      {isTelegramUser && (
         <section className="space-y-2">
-          <h3 className="px-1 text-[13px] font-medium text-[#6B7280]">
-            {isTelegramUser ? 'Telegram & Referrals' : 'Referrals & Sync'}
-          </h3>
+          <h3 className="px-1 text-[13px] font-medium text-[#6B7280]">Telegram &amp; Referrals</h3>
           <div className="bg-white rounded-[20px] shadow-[0_1px_3px_rgba(16,24,40,0.05)] border border-black/[0.04] p-4 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-[#EBF5FF] text-[#2393F8] flex items-center justify-center shrink-0">
-                <Cloud className="w-4 h-4" />
+                <Send className="w-4 h-4" />
               </div>
               <div className="min-w-0">
                 <div className="text-[15px] font-medium text-[#111827] truncate">
-                  {isTelegramUser
-                    ? `Telegram · ${displayHandle}`
-                    : cloudUserEmail
-                    ? cloudUserEmail
-                    : 'Google referral sync'}
+                  Telegram · {displayHandle}
                 </div>
                 <div className="text-[12px] text-[#6B7280] truncate">
-                  {isTelegramUser
-                    ? isTelegramSynced
-                      ? `Live sync via @${telegramBotUsername || 'walletwebapp_bot'} · ${referralCode || ''}`
-                      : referralCode
-                      ? `Referral code: ${referralCode}`
-                      : 'Telegram Mini App connected'
-                    : cloudUserEmail
-                    ? referralCode
-                      ? `Code: ${referralCode}`
-                      : 'Synced'
-                    : 'Required to verify invites'}
+                  {isTelegramSynced
+                    ? `Live sync via @${telegramBotUsername || 'walletwebapp_bot'} · ${referralCode || ''}`
+                    : referralCode
+                    ? `Referral code: ${referralCode}`
+                    : 'Telegram Mini App connected'}
                 </div>
               </div>
             </div>
 
-            {cloudUserEmail ? (
-              <button
-                type="button"
-                onClick={onSignOutCloud}
-                className="h-9 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#374151] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sign out</span>
-              </button>
-            ) : !isTelegramUser ? (
-              <button
-                type="button"
-                disabled={isConnectingCloud}
-                onClick={onConnectCloud}
-                className="h-9 px-3.5 rounded-xl bg-[#2393F8] hover:bg-[#1B84E3] disabled:bg-[#74BDFC] text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
-              >
-                {isConnectingCloud ? 'Connecting...' : 'Sign in'}
-              </button>
-            ) : (
-              <span
-                className={`h-7 px-2.5 rounded-full text-[11.5px] font-semibold inline-flex items-center shrink-0 ${
-                  isTelegramSynced
-                    ? 'bg-emerald-50 text-emerald-700'
-                    : 'bg-[#EBF5FF] text-[#2393F8]'
-                }`}
-              >
-                {isTelegramSynced ? 'Connected' : 'Telegram'}
-              </span>
-            )}
+            <span
+              className={`h-7 px-2.5 rounded-full text-[11.5px] font-semibold inline-flex items-center shrink-0 ${
+                isTelegramSynced
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-[#EBF5FF] text-[#2393F8]'
+              }`}
+            >
+              {isTelegramSynced ? 'Connected' : 'Telegram'}
+            </span>
           </div>
         </section>
       )}
