@@ -232,7 +232,7 @@ export function getTelegramStorageKey(baseKey: string): string {
   return profile.telegramId ? `${baseKey}_tg_${profile.telegramId}` : baseKey;
 }
 
-export type TelegramInviteLinkMode = 'miniapp' | 'bot_start' | 'web';
+export type TelegramInviteLinkMode = 'miniapp' | 'bot_start';
 
 export function getDefaultTelegramBotUsername(): string {
   const rawBot =

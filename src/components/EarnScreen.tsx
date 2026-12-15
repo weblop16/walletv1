@@ -12,7 +12,6 @@ import {
   buildTelegramReferralCode,
   buildTelegramShareUrl,
   getInviteLink,
-  getWebInviteLink,
   shareViaTelegramOrBrowser,
   TelegramInviteLinkMode,
   triggerHaptic,
@@ -61,13 +60,11 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
   const hasInviteLink = Boolean(effectiveCode);
 
   const inviteLink = effectiveCode
-    ? linkMode === 'web'
-      ? getWebInviteLink(effectiveCode)
-      : getInviteLink(effectiveCode, {
-          botUsername: telegramBotUsername,
-          appShortName: telegramAppShortName,
-          mode: linkMode,
-        })
+    ? getInviteLink(effectiveCode, {
+        botUsername: telegramBotUsername,
+        appShortName: telegramAppShortName,
+        mode: linkMode,
+      })
     : '';
 
   const shareMessage = 'Join me on Gram Wallet inside Telegram and we both get 9 USDT!';
@@ -191,7 +188,6 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
                 [
                   { id: 'miniapp', label: 'Mini App' },
                   { id: 'bot_start', label: 'Bot /start' },
-                  { id: 'web', label: 'Web' },
                 ] as { id: TelegramInviteLinkMode; label: string }[]
               ).map((modeOption) => (
                 <button

@@ -248,6 +248,21 @@ async function callTelegramBotApi(
   }
 }
 
+function buildFriendJoinedBotMessage(
+  invitee: TelegramUserRecord,
+  rewardUsdt: number
+): string {
+  const rawHandle = invitee.handle ? invitee.handle.replace(/^@/, '').trim() : '';
+  const friendIdentifier =
+    (rawHandle && !/^id\d+$/.test(rawHandle) ? rawHandle : '') ||
+    invitee.displayName ||
+    rawHandle ||
+    'Friend';
+  const earnedLine =
+    rewardUsdt > 0 ? `\n\nYou earned +${rewardUsdt.toFixed(2)} USDT.` : '';
+  return `A friend joined!\n\nYour friend (${friendIdentifier}) just created a Gram Wallet using your invite link.${earnedLine}`;
+}
+
 function applyReferralClaim(params: {
   store: TelegramReferralStore;
   invitee: TelegramUserRecord;
@@ -257,6 +272,8 @@ function applyReferralClaim(params: {
   reason?: string;
   referrerName?: string;
   referrerTelegramId?: string;
+  rewardUsdt?: number;
+  shouldNotifyReferrer?: boolean;
 } {
   const { store, invitee, candidateCode } = params;
   const cleanCode = candidateCode.trim();
@@ -270,12 +287,35 @@ function applyReferralClaim(params: {
     return { claimed: false, reason: 'You cannot use your own referral link.' };
   }
 
-  const referrerId = store.codeToTelegramId[cleanCode];
-  if (!referrerId || !store.users[referrerId]) {
+  let referrerId = store.codeToTelegramId[cleanCode];
+  if (!referrerId) {
+    const tgMatch = /^ref_tg_(\d+)$/.exec(cleanCode);
+    if (tgMatch) {
+      referrerId = tgMatch[1];
+      store.codeToTelegramId[cleanCode] = referrerId;
+    }
+  }
+
+  if (!referrerId) {
     return { claimed: false, reason: 'Referral code not found on Telegram sync yet.' };
   }
   if (referrerId === invitee.telegramId) {
     return { claimed: false, reason: 'You cannot refer yourself.' };
+  }
+
+  const now = Date.now();
+  if (!store.users[referrerId]) {
+    store.users[referrerId] = {
+      telegramId: referrerId,
+      referralCode: cleanCode,
+      displayName: 'Friend',
+      handle: `@id${referrerId}`,
+      referredByCode: '',
+      referredByTelegramId: '',
+      referredByName: '',
+      joinedAt: now,
+      updatedAt: now,
+    };
   }
 
   const referrer = store.users[referrerId];
@@ -284,14 +324,14 @@ function applyReferralClaim(params: {
     (inv) => inv.inviteeTelegramId === invitee.telegramId
   );
 
-  const now = Date.now();
   invitee.referredByCode = cleanCode;
   invitee.referredByTelegramId = referrerId;
   invitee.referredByName = referrer.displayName;
   invitee.updatedAt = now;
 
+  const rewardUsdt = existingInvites.length < MAX_REWARDED_INVITES ? REFERRAL_REWARD_USDT : 0;
+
   if (!alreadyListed) {
-    const rewardUsdt = existingInvites.length < MAX_REWARDED_INVITES ? REFERRAL_REWARD_USDT : 0;
     const invite: TelegramInviteRecord = {
       id: `tg_${invitee.telegramId}`,
       referrerTelegramId: referrerId,
@@ -309,6 +349,8 @@ function applyReferralClaim(params: {
     claimed: true,
     referrerName: referrer.displayName,
     referrerTelegramId: referrerId,
+    rewardUsdt,
+    shouldNotifyReferrer: !alreadyListed,
   };
 }
 
@@ -383,6 +425,8 @@ async function startServer() {
         claimed: boolean;
         referrerName?: string;
         referrerTelegramId?: string;
+        rewardUsdt?: number;
+        shouldNotifyReferrer?: boolean;
       } = { claimed: false };
 
       if (candidateCode && !userRecord.referredByTelegramId) {
@@ -400,10 +444,17 @@ async function startServer() {
       };
     });
 
-    if (outcome.claimResult.claimed && outcome.claimResult.referrerTelegramId) {
+    if (
+      outcome.claimResult.claimed &&
+      outcome.claimResult.shouldNotifyReferrer &&
+      outcome.claimResult.referrerTelegramId
+    ) {
       void callTelegramBotApi(botToken, 'sendMessage', {
         chat_id: outcome.claimResult.referrerTelegramId,
-        text: `🎉 ${outcome.profile.displayName} (${outcome.profile.handle}) joined Gram Wallet using your referral link! +9.00 USDT has been credited to your balance.`,
+        text: buildFriendJoinedBotMessage(
+          outcome.profile,
+          outcome.claimResult.rewardUsdt ?? REFERRAL_REWARD_USDT
+        ),
       });
     }
 
@@ -482,10 +533,17 @@ async function startServer() {
       };
     });
 
-    if (outcome.claimResult.claimed && outcome.claimResult.referrerTelegramId) {
+    if (
+      outcome.claimResult.claimed &&
+      outcome.claimResult.shouldNotifyReferrer &&
+      outcome.claimResult.referrerTelegramId
+    ) {
       void callTelegramBotApi(botToken, 'sendMessage', {
         chat_id: outcome.claimResult.referrerTelegramId,
-        text: `🎉 ${outcome.profile.displayName} (${outcome.profile.handle}) claimed your invite link! +9.00 USDT has been credited to your balance.`,
+        text: buildFriendJoinedBotMessage(
+          outcome.profile,
+          outcome.claimResult.rewardUsdt ?? REFERRAL_REWARD_USDT
+        ),
       });
     }
 

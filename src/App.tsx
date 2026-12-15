@@ -1102,10 +1102,10 @@ export default function App() {
       reason: 'Could not claim referral code.',
     };
 
-    if (isInsideTelegramClient() && initData && tgSyncMeta.synced) {
+    if (isInsideTelegramClient() && initData && tgBotConfig.telegramServerAuthEnabled) {
       res = await claimTelegramReferral({ initData, referralCode: cleanCode });
       if (res.claimed) {
-        setTgSyncMeta((m) => ({ ...m, referredByCode: cleanCode }));
+        setTgSyncMeta((m) => ({ ...m, synced: true, referredByCode: cleanCode }));
       }
     } else if (cloudUser) {
       res = await claimReferralCode({
