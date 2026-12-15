@@ -193,8 +193,8 @@ function loadStoredState(): WalletState {
 
         return {
           ...parsed,
-          username: tgProfile.isTelegram && tgProfile.displayName ? tgProfile.displayName : parsed.username,
-          handle: tgProfile.isTelegram && tgProfile.handle ? tgProfile.handle : parsed.handle,
+          username: tgProfile.displayName || parsed.username,
+          handle: tgProfile.handle || parsed.handle,
           bonusClaimed: alreadyClaimed,
           balances: {
             usdt: restoredUsdt,
@@ -279,16 +279,18 @@ export default function App() {
     const freshTg = getTelegramProfile();
     setTgProfile(freshTg);
 
-    if (freshTg.isTelegram && freshTg.displayName) {
-      setWallet((prev) =>
-        prev.username === freshTg.displayName && prev.handle === freshTg.handle
+    if (freshTg.displayName || freshTg.handle) {
+      setWallet((prev) => {
+        const nextName = freshTg.displayName || prev.username;
+        const nextHandle = freshTg.handle || prev.handle;
+        return prev.username === nextName && prev.handle === nextHandle
           ? prev
           : {
               ...prev,
-              username: freshTg.displayName,
-              handle: freshTg.handle,
-            }
-      );
+              username: nextName,
+              handle: nextHandle,
+            };
+      });
     }
 
     const detected = detectReferralStartParam();
@@ -327,7 +329,23 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setCloudUser(user);
       setAuthReady(true);
-      if (!user) {
+      if (user) {
+        const firstFromCloud = user.displayName?.trim().split(/\s+/)[0] || '';
+        const handleFromEmail = user.email ? `@${user.email.split('@')[0]}` : '';
+        if (firstFromCloud || handleFromEmail) {
+          setWallet((prev) => {
+            const hasTgName = Boolean(tgProfile.displayName);
+            const shouldFillName = !hasTgName && (!prev.username || prev.username === 'Telegram User');
+            const shouldFillHandle = !tgProfile.handle && (!prev.handle || prev.handle === '@user');
+            if (!shouldFillName && !shouldFillHandle) return prev;
+            return {
+              ...prev,
+              username: shouldFillName ? (firstFromCloud || prev.username) : prev.username,
+              handle: shouldFillHandle ? (handleFromEmail || prev.handle) : prev.handle,
+            };
+          });
+        }
+      } else {
         creditedInviteCountRef.current = 0;
         setCloudMeta({
           referralCode: '',
@@ -337,7 +355,7 @@ export default function App() {
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [tgProfile.displayName, tgProfile.handle]);
 
   useEffect(() => {
     if (!authReady || !cloudUser || !wallet.hasWallet) return;
@@ -349,14 +367,14 @@ export default function App() {
     const syncAccount = async () => {
       try {
         const effectiveUsername =
-          tgProfile.isTelegram && tgProfile.displayName
-            ? tgProfile.displayName
-            : walletRef.current.username || activeUser.displayName || 'Telegram User';
+          tgProfile.displayName ||
+          walletRef.current.username ||
+          (activeUser.displayName ? activeUser.displayName.trim().split(/\s+/)[0] : '') ||
+          'Telegram User';
         const effectiveHandle =
-          tgProfile.isTelegram && tgProfile.handle
-            ? tgProfile.handle
-            : walletRef.current.handle ||
-              (activeUser.email ? `@${activeUser.email.split('@')[0]}` : `@${activeUser.uid.slice(0, 8)}`);
+          tgProfile.handle ||
+          walletRef.current.handle ||
+          (activeUser.email ? `@${activeUser.email.split('@')[0]}` : `@${activeUser.uid.slice(0, 8)}`);
 
         const { record, isNew } = await ensureCloudWallet({
           user: activeUser,
@@ -860,15 +878,21 @@ export default function App() {
     setSubView({ type: 'none' });
     setIsSkeletonLoading(true);
 
+    const liveTg = getTelegramProfile();
+    const cloudFirstName = cloudUser?.displayName?.trim().split(/\s+/)[0] || '';
+    const cloudHandle = cloudUser?.email ? `@${cloudUser.email.split('@')[0]}` : '';
+
     const resolvedName =
-      (tgProfile.isTelegram && tgProfile.displayName) ||
+      liveTg.displayName ||
       profile?.username?.trim() ||
       wallet.username ||
+      cloudFirstName ||
       'Telegram User';
     const resolvedHandle =
-      (tgProfile.isTelegram && tgProfile.handle) ||
+      liveTg.handle ||
       profile?.handle?.trim() ||
       wallet.handle ||
+      cloudHandle ||
       '@user';
 
     if (wallet.bonusClaimed) {
@@ -902,13 +926,21 @@ export default function App() {
     setSubView({ type: 'none' });
     setIsSkeletonLoading(true);
 
+    const liveTg = getTelegramProfile();
+    const cloudFirstName = cloudUser?.displayName?.trim().split(/\s+/)[0] || '';
+    const cloudHandle = cloudUser?.email ? `@${cloudUser.email.split('@')[0]}` : '';
+
     const resolvedName =
-      (tgProfile.isTelegram && tgProfile.displayName) ||
+      liveTg.displayName ||
       customUsername?.trim() ||
       wallet.username ||
+      cloudFirstName ||
       'Telegram User';
     const resolvedHandle =
-      (tgProfile.isTelegram && tgProfile.handle) || wallet.handle || '@user';
+      liveTg.handle ||
+      wallet.handle ||
+      cloudHandle ||
+      '@user';
 
     if (wallet.bonusClaimed) {
       setWallet((prev) => ({

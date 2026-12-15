@@ -23,10 +23,6 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const [brandTitle, setBrandTitle] = useState<'Gram' | 'Wallet'>('Gram');
   const [isCreating, setIsCreating] = useState(false);
   const [showRestoreModal, setShowRestoreModal] = useState(false);
-  const [showRegisterModal, setShowRegisterModal] = useState(false);
-  const [nameDraft, setNameDraft] = useState(telegramName);
-  const [handleDraft, setHandleDraft] = useState(telegramHandle.replace(/^@/, ''));
-  const [registerError, setRegisterError] = useState('');
   const [recoveryPhrase, setRecoveryPhrase] = useState('');
   const [restoreError, setRestoreError] = useState('');
 
@@ -45,37 +41,11 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   };
 
   const handleStartCreate = () => {
-    if (bonusClaimed || (isTelegramUser && telegramName)) {
-      startCreationAnimation(
-        isTelegramUser && telegramName
-          ? { username: telegramName, handle: telegramHandle }
-          : undefined
-      );
-      return;
-    }
-    setNameDraft(telegramName || '');
-    setHandleDraft(telegramHandle.replace(/^@/, ''));
-    setRegisterError('');
-    setShowRegisterModal(true);
-  };
-
-  const handleRegisterSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = nameDraft.trim();
-    const cleanUser = handleDraft.trim().replace(/^@+/, '').replace(/\s+/g, '');
-    if (!cleanName) {
-      setRegisterError('Enter your name to continue.');
-      return;
-    }
-    if (!cleanUser || cleanUser.length < 2) {
-      setRegisterError('Enter a username (at least 2 characters).');
-      return;
-    }
-    setShowRegisterModal(false);
-    startCreationAnimation({
-      username: cleanName.slice(0, 64),
-      handle: `@${cleanUser.slice(0, 62)}`,
-    });
+    startCreationAnimation(
+      telegramName || telegramHandle
+        ? { username: telegramName, handle: telegramHandle }
+        : undefined
+    );
   };
 
   const handleRestoreSubmit = (e: React.FormEvent) => {
@@ -240,94 +210,6 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                     Restore access
                   </button>
                 </div>
-              </form>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Register Profile Modal (shown outside Telegram when no TG user is injected) */}
-      <AnimatePresence>
-        {showRegisterModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
-            onClick={() => setShowRegisterModal(false)}
-          >
-            <motion.div
-              initial={{ y: 36, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: 36, opacity: 0 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-6 pb-safe shadow-2xl space-y-4"
-            >
-              <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto sm:hidden" />
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-lg font-semibold text-[#111827]">Create your profile</h3>
-                  <p className="text-xs text-[#6B7280] mt-0.5">
-                    Shown on your wallet and profile inside Gram Wallet.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowRegisterModal(false)}
-                  className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
-                  aria-label="Close registration modal"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <form onSubmit={handleRegisterSubmit} className="space-y-3">
-                <div>
-                  <label htmlFor="reg-name" className="block text-xs font-medium text-[#6B7280] mb-1">
-                    Name
-                  </label>
-                  <input
-                    id="reg-name"
-                    type="text"
-                    value={nameDraft}
-                    onChange={(e) => {
-                      setNameDraft(e.target.value);
-                      setRegisterError('');
-                    }}
-                    placeholder="Your Telegram name"
-                    className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm font-medium text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#2393F8]"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="reg-username" className="block text-xs font-medium text-[#6B7280] mb-1">
-                    Username
-                  </label>
-                  <div className="relative flex items-center">
-                    <span className="absolute left-3.5 text-sm font-medium text-[#6B7280]">@</span>
-                    <input
-                      id="reg-username"
-                      type="text"
-                      value={handleDraft}
-                      onChange={(e) => {
-                        setHandleDraft(e.target.value.replace(/^@+/, '').replace(/\s+/g, ''));
-                        setRegisterError('');
-                      }}
-                      placeholder="username"
-                      className="w-full h-11 pl-8 pr-3.5 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm font-medium text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#2393F8]"
-                    />
-                  </div>
-                </div>
-
-                {registerError && <p className="text-xs text-red-600">{registerError}</p>}
-
-                <button
-                  type="submit"
-                  className="w-full h-12 rounded-[14px] bg-[#2393F8] hover:bg-[#1B84E3] text-white text-[15px] font-semibold transition-colors cursor-pointer"
-                >
-                  Continue &amp; claim bonus
-                </button>
               </form>
             </motion.div>
           </motion.div>

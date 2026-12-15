@@ -146,9 +146,56 @@ export function detectReferralStartParam(): string | undefined {
   return undefined;
 }
 
+function parseUserFromInitDataString(raw?: string | null): TelegramUser | null {
+  if (!raw) return null;
+  try {
+    const params = new URLSearchParams(raw);
+    const userJson = params.get('user');
+    if (!userJson) return null;
+    const parsed = JSON.parse(userJson) as Partial<TelegramUser>;
+    if (parsed && (typeof parsed.id === 'number' || typeof parsed.first_name === 'string' || typeof parsed.username === 'string')) {
+      return {
+        id: typeof parsed.id === 'number' ? parsed.id : 0,
+        first_name: typeof parsed.first_name === 'string' ? parsed.first_name : '',
+        last_name: typeof parsed.last_name === 'string' ? parsed.last_name : undefined,
+        username: typeof parsed.username === 'string' ? parsed.username : undefined,
+        language_code: typeof parsed.language_code === 'string' ? parsed.language_code : undefined,
+        photo_url: typeof parsed.photo_url === 'string' ? parsed.photo_url : undefined,
+      };
+    }
+  } catch {
+    // Ignore malformed initData payload
+  }
+  return null;
+}
+
+function detectTelegramUser(): TelegramUser | null {
+  const tg = getTelegramWebApp();
+  if (tg?.initDataUnsafe?.user) {
+    return tg.initDataUnsafe.user;
+  }
+
+  const fromInitData = parseUserFromInitDataString(tg?.initData);
+  if (fromInitData) return fromInitData;
+
+  if (typeof window !== 'undefined') {
+    if (window.location.hash && window.location.hash.length > 1) {
+      const hashParams = new URLSearchParams(window.location.hash.slice(1));
+      const fromHash = parseUserFromInitDataString(hashParams.get('tgWebAppData'));
+      if (fromHash) return fromHash;
+    }
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const fromSearch = parseUserFromInitDataString(searchParams.get('tgWebAppData'));
+    if (fromSearch) return fromSearch;
+  }
+
+  return null;
+}
+
 export function getTelegramProfile(): ResolvedTelegramProfile {
   const tg = getTelegramWebApp();
-  const user = tg?.initDataUnsafe?.user;
+  const user = detectTelegramUser();
   const startParam = detectReferralStartParam();
 
   if (!user) {
@@ -161,19 +208,22 @@ export function getTelegramProfile(): ResolvedTelegramProfile {
     };
   }
 
-  const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
-  const displayName = fullName || user.username || `User ${user.id}`;
-  const cleanHandle = user.username
-    ? `@${user.username.replace(/^@/, '')}`
-    : `@id${user.id}`;
+  const firstName = (user.first_name || '').trim();
+  const cleanUsername = (user.username || '').replace(/^@/, '').trim();
+  const displayName = firstName || cleanUsername || (user.id ? `User ${user.id}` : 'Telegram User');
+  const cleanHandle = cleanUsername
+    ? `@${cleanUsername}`
+    : user.id
+      ? `@id${user.id}`
+      : '@user';
 
   return {
-    telegramId: user.id,
+    telegramId: user.id || null,
     displayName,
     handle: cleanHandle,
     photoUrl: user.photo_url,
     startParam,
-    isTelegram: true,
+    isTelegram: Boolean((tg && tg.initData) || user.id || firstName || cleanUsername),
   };
 }
 
