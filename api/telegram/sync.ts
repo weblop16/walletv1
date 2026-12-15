@@ -1,14 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  applyReferralClaim,
-  buildFriendJoinedBotMessage,
-  callTelegramBotApi,
-  enqueueStoreMutation,
   getBotToken,
+  getSafeAppUrl,
+  processTelegramSessionMutation,
   readJsonBody,
   REFERRAL_REWARD_USDT,
+  sendFriendJoinedNotification,
   sendJson,
-  TelegramUserRecord,
   verifyTelegramInitData,
 } from '../_lib/telegram';
 
@@ -31,7 +29,11 @@ export default async function handler(
     return;
   }
 
-  const body = await readJsonBody<{ initData?: string; referralCode?: string }>(req);
+  const body = await readJsonBody<{
+    initData?: string;
+    referralCode?: string;
+    inviteProof?: string;
+  }>(req);
   const verified = verifyTelegramInitData(body.initData || '', botToken);
   if (!verified) {
     sendJson(res, 401, {
@@ -42,58 +44,13 @@ export default async function handler(
     return;
   }
 
-  const tgId = String(verified.user.id);
-  const referralCode = `ref_tg_${tgId}`;
   const candidateCode = (verified.startParam || body.referralCode || '').trim();
-
-  const outcome = await enqueueStoreMutation((store) => {
-    const now = Date.now();
-    const existing = store.users[tgId];
-    const userRecord: TelegramUserRecord = existing
-      ? {
-          ...existing,
-          displayName: verified.user.displayName,
-          handle: verified.user.handle,
-          photoUrl: verified.user.photoUrl,
-          updatedAt: now,
-        }
-      : {
-          telegramId: tgId,
-          referralCode,
-          displayName: verified.user.displayName,
-          handle: verified.user.handle,
-          photoUrl: verified.user.photoUrl,
-          referredByCode: '',
-          referredByTelegramId: '',
-          referredByName: '',
-          joinedAt: now,
-          updatedAt: now,
-        };
-
-    store.users[tgId] = userRecord;
-    store.codeToTelegramId[referralCode] = tgId;
-
-    let claimResult: {
-      claimed: boolean;
-      referrerName?: string;
-      referrerTelegramId?: string;
-      rewardUsdt?: number;
-      shouldNotifyReferrer?: boolean;
-    } = { claimed: false };
-
-    if (candidateCode && !userRecord.referredByTelegramId) {
-      claimResult = applyReferralClaim({
-        store,
-        invitee: userRecord,
-        candidateCode,
-      });
-    }
-
-    return {
-      profile: userRecord,
-      invitedFriends: store.invitesByReferrer[tgId] || [],
-      claimResult,
-    };
+  const outcome = await processTelegramSessionMutation({
+    verifiedUser: verified.user,
+    candidateCode,
+    inviteProof: body.inviteProof,
+    botToken,
+    requireExplicitClaim: false,
   });
 
   if (
@@ -101,12 +58,13 @@ export default async function handler(
     outcome.claimResult.shouldNotifyReferrer &&
     outcome.claimResult.referrerTelegramId
   ) {
-    await callTelegramBotApi(botToken, 'sendMessage', {
-      chat_id: outcome.claimResult.referrerTelegramId,
-      text: buildFriendJoinedBotMessage(
-        outcome.profile,
-        outcome.claimResult.rewardUsdt ?? REFERRAL_REWARD_USDT
-      ),
+    await sendFriendJoinedNotification({
+      botToken,
+      referrerTelegramId: outcome.claimResult.referrerTelegramId,
+      invitee: outcome.profile,
+      rewardUsdt: outcome.claimResult.rewardUsdt ?? REFERRAL_REWARD_USDT,
+      inviteRecord: outcome.claimResult.inviteRecord,
+      appBase: getSafeAppUrl(req),
     });
   }
 

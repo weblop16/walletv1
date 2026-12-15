@@ -88,6 +88,7 @@ export async function fetchTelegramBotConfig(): Promise<TelegramBotPublicConfig>
 export async function syncTelegramSession(params: {
   initData: string;
   referralCode?: string;
+  inviteProof?: string;
 }): Promise<TelegramSyncResponse> {
   try {
     const res = await fetch('/api/telegram/sync', {

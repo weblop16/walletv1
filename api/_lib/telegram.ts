@@ -37,10 +37,30 @@ export interface TelegramInviteRecord {
   joinedAt: number;
 }
 
-interface TelegramReferralStore {
+export interface TelegramReferralStore {
   users: Record<string, TelegramUserRecord>;
   codeToTelegramId: Record<string, string>;
   invitesByReferrer: Record<string, TelegramInviteRecord[]>;
+}
+
+export interface ReferralClaimOutcome {
+  claimed: boolean;
+  reason?: string;
+  referrerName?: string;
+  referrerTelegramId?: string;
+  rewardUsdt?: number;
+  shouldNotifyReferrer?: boolean;
+  inviteRecord?: TelegramInviteRecord;
+}
+
+interface InviteProofPayload {
+  r: string;
+  i: string;
+  n: string;
+  h: string;
+  c: string;
+  a: number;
+  t: number;
 }
 
 export const MAX_REWARDED_INVITES = 7;
@@ -49,6 +69,10 @@ export const REFERRAL_CODE_REGEX = /^ref_[a-zA-Z0-9_-]{4,36}$/;
 
 const STORE_DIR = path.resolve('/tmp', 'gram-wallet-data');
 const STORE_FILE = path.resolve(STORE_DIR, 'telegram-referrals.json');
+
+declare global {
+  var __gramWalletMemStore: TelegramReferralStore | undefined;
+}
 
 export function getBotToken(): string {
   const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
@@ -76,6 +100,73 @@ export function getAppShortName(): string {
     process.env.TELEGRAM_APP_SHORT_NAME ||
     ''
   ).trim();
+}
+
+export function getRedisConfig(): { url: string; token: string } | null {
+  const url = (
+    process.env.KV_REST_API_URL ||
+    process.env.UPSTASH_REDIS_REST_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const token = (
+    process.env.KV_REST_API_TOKEN ||
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    ''
+  ).trim();
+  if (!url || !token || !url.startsWith('https://')) return null;
+  return { url, token };
+}
+
+async function redisCommand<T = unknown>(
+  cfg: { url: string; token: string },
+  command: Array<string | number>
+): Promise<T | null> {
+  const res = await fetch(cfg.url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(command),
+  });
+  if (!res.ok) {
+    throw new Error(`Redis REST error (${res.status})`);
+  }
+  const data = (await res.json()) as { result?: T; error?: string };
+  if (data.error) {
+    throw new Error(data.error);
+  }
+  return data.result ?? null;
+}
+
+function parseRedisHashInvites(raw: unknown): TelegramInviteRecord[] {
+  if (!raw) return [];
+  const list: TelegramInviteRecord[] = [];
+  if (Array.isArray(raw)) {
+    for (let i = 1; i < raw.length; i += 2) {
+      const val = raw[i];
+      if (typeof val === 'string') {
+        try {
+          list.push(JSON.parse(val) as TelegramInviteRecord);
+        } catch {
+          // Skip malformed record
+        }
+      }
+    }
+  } else if (typeof raw === 'object') {
+    for (const val of Object.values(raw as Record<string, unknown>)) {
+      if (typeof val === 'string') {
+        try {
+          list.push(JSON.parse(val) as TelegramInviteRecord);
+        } catch {
+          // Skip malformed record
+        }
+      }
+    }
+  }
+  return list.sort((a, b) => b.joinedAt - a.joinedAt);
 }
 
 export function getSafeAppUrl(req: IncomingMessage): string {
@@ -221,25 +312,103 @@ export function verifyTelegramInitData(
   }
 }
 
+export function signInviteProof(invite: TelegramInviteRecord, botToken: string): string {
+  const payload: InviteProofPayload = {
+    r: invite.referrerTelegramId,
+    i: invite.inviteeTelegramId,
+    n: invite.inviteeName.slice(0, 64),
+    h: invite.inviteeHandle.slice(0, 64),
+    c: invite.referralCode,
+    a: invite.rewardUsdt,
+    t: invite.joinedAt,
+  };
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const key = crypto.createHmac('sha256', 'GramWalletInviteProof').update(botToken).digest();
+  const sig = crypto.createHmac('sha256', key).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifyInviteProof(
+  token: string,
+  botToken: string,
+  expectedReferrerId: string
+): TelegramInviteRecord | null {
+  if (!token || !botToken || !expectedReferrerId) return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig || body.length > 512 || sig.length > 128) return null;
+
+  const key = crypto.createHmac('sha256', 'GramWalletInviteProof').update(botToken).digest();
+  const expectedSig = crypto.createHmac('sha256', key).update(body).digest('base64url');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+
+  try {
+    const payload = JSON.parse(
+      Buffer.from(body, 'base64url').toString('utf8')
+    ) as Partial<InviteProofPayload>;
+    if (
+      typeof payload.r !== 'string' ||
+      payload.r !== expectedReferrerId ||
+      typeof payload.i !== 'string' ||
+      !/^\d+$/.test(payload.i) ||
+      payload.i === expectedReferrerId ||
+      typeof payload.n !== 'string' ||
+      typeof payload.h !== 'string' ||
+      typeof payload.c !== 'string' ||
+      !REFERRAL_CODE_REGEX.test(payload.c) ||
+      typeof payload.t !== 'number'
+    ) {
+      return null;
+    }
+
+    const rewardUsdt = payload.a === REFERRAL_REWARD_USDT ? REFERRAL_REWARD_USDT : 0;
+    return {
+      id: `tg_${payload.i}`,
+      referrerTelegramId: payload.r,
+      inviteeTelegramId: payload.i,
+      inviteeName: payload.n.slice(0, 64) || 'Friend',
+      inviteeHandle: payload.h.slice(0, 64) || `@id${payload.i}`,
+      referralCode: payload.c,
+      rewardUsdt,
+      joinedAt: payload.t,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function readStore(): Promise<TelegramReferralStore> {
+  if (globalThis.__gramWalletMemStore) {
+    return globalThis.__gramWalletMemStore;
+  }
   try {
     const raw = await fs.readFile(STORE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<TelegramReferralStore>;
-    return {
+    const loaded: TelegramReferralStore = {
       users: parsed.users || {},
       codeToTelegramId: parsed.codeToTelegramId || {},
       invitesByReferrer: parsed.invitesByReferrer || {},
     };
+    globalThis.__gramWalletMemStore = loaded;
+    return loaded;
   } catch {
-    return {
+    const empty: TelegramReferralStore = {
       users: {},
       codeToTelegramId: {},
       invitesByReferrer: {},
     };
+    globalThis.__gramWalletMemStore = empty;
+    return empty;
   }
 }
 
 async function writeStore(store: TelegramReferralStore): Promise<void> {
+  globalThis.__gramWalletMemStore = store;
   await fs.mkdir(STORE_DIR, { recursive: true });
   const tempFile = path.resolve(STORE_DIR, `telegram-referrals.${process.pid}.tmp`);
   await fs.writeFile(tempFile, JSON.stringify(store, null, 2), 'utf8');
@@ -293,18 +462,46 @@ export function buildFriendJoinedBotMessage(
   return `A friend joined!\n\nYour friend (${friendIdentifier}) just created a Gram Wallet using your invite link.${earnedLine}`;
 }
 
+export async function sendFriendJoinedNotification(params: {
+  botToken: string;
+  referrerTelegramId: string;
+  invitee: TelegramUserRecord;
+  rewardUsdt: number;
+  inviteRecord?: TelegramInviteRecord;
+  appBase?: string;
+}): Promise<void> {
+  const { botToken, referrerTelegramId, invitee, rewardUsdt, inviteRecord, appBase } = params;
+  const text = buildFriendJoinedBotMessage(invitee, rewardUsdt);
+  const payload: Record<string, unknown> = {
+    chat_id: referrerTelegramId,
+    text,
+  };
+
+  if (appBase && appBase.startsWith('https://') && inviteRecord) {
+    const proof = signInviteProof(inviteRecord, botToken);
+    payload.reply_markup = {
+      inline_keyboard: [
+        [
+          {
+            text:
+              rewardUsdt > 0
+                ? `Open Wallet (+${rewardUsdt.toFixed(2)} USDT)`
+                : 'Open Gram Wallet',
+            web_app: { url: `${appBase}/?invite_proof=${encodeURIComponent(proof)}` },
+          },
+        ],
+      ],
+    };
+  }
+
+  await callTelegramBotApi(botToken, 'sendMessage', payload);
+}
+
 export function applyReferralClaim(params: {
   store: TelegramReferralStore;
   invitee: TelegramUserRecord;
   candidateCode: string;
-}): {
-  claimed: boolean;
-  reason?: string;
-  referrerName?: string;
-  referrerTelegramId?: string;
-  rewardUsdt?: number;
-  shouldNotifyReferrer?: boolean;
-} {
+}): ReferralClaimOutcome {
   const { store, invitee, candidateCode } = params;
   const cleanCode = candidateCode.trim();
   if (!REFERRAL_CODE_REGEX.test(cleanCode)) {
@@ -350,7 +547,7 @@ export function applyReferralClaim(params: {
 
   const referrer = store.users[referrerId];
   const existingInvites = store.invitesByReferrer[referrerId] || [];
-  const alreadyListed = existingInvites.some(
+  const existingMatch = existingInvites.find(
     (inv) => inv.inviteeTelegramId === invitee.telegramId
   );
 
@@ -359,10 +556,15 @@ export function applyReferralClaim(params: {
   invitee.referredByName = referrer.displayName;
   invitee.updatedAt = now;
 
-  const rewardUsdt = existingInvites.length < MAX_REWARDED_INVITES ? REFERRAL_REWARD_USDT : 0;
+  const rewardUsdt = existingMatch
+    ? existingMatch.rewardUsdt
+    : existingInvites.length < MAX_REWARDED_INVITES
+      ? REFERRAL_REWARD_USDT
+      : 0;
 
-  if (!alreadyListed) {
-    const invite: TelegramInviteRecord = {
+  let inviteRecord = existingMatch;
+  if (!existingMatch) {
+    inviteRecord = {
       id: `tg_${invitee.telegramId}`,
       referrerTelegramId: referrerId,
       inviteeTelegramId: invitee.telegramId,
@@ -372,7 +574,7 @@ export function applyReferralClaim(params: {
       rewardUsdt,
       joinedAt: now,
     };
-    store.invitesByReferrer[referrerId] = [invite, ...existingInvites];
+    store.invitesByReferrer[referrerId] = [inviteRecord, ...existingInvites];
   }
 
   return {
@@ -380,6 +582,230 @@ export function applyReferralClaim(params: {
     referrerName: referrer.displayName,
     referrerTelegramId: referrerId,
     rewardUsdt,
-    shouldNotifyReferrer: !alreadyListed,
+    shouldNotifyReferrer: !existingMatch,
+    inviteRecord,
   };
+}
+
+export async function processTelegramSessionMutation(params: {
+  verifiedUser: TelegramVerifiedUser;
+  candidateCode: string;
+  inviteProof?: string;
+  botToken: string;
+  requireExplicitClaim: boolean;
+}): Promise<{
+  profile: TelegramUserRecord;
+  invitedFriends: TelegramInviteRecord[];
+  claimResult: ReferralClaimOutcome;
+}> {
+  const { verifiedUser, candidateCode, inviteProof, botToken, requireExplicitClaim } = params;
+  const tgId = String(verifiedUser.id);
+  const referralCode = `ref_tg_${tgId}`;
+  const now = Date.now();
+  const proofInvite = inviteProof ? verifyInviteProof(inviteProof, botToken, tgId) : null;
+
+  const redisCfg = getRedisConfig();
+  if (redisCfg) {
+    try {
+      const existingRaw = await redisCommand<string>(redisCfg, ['GET', `gw:user:${tgId}`]);
+      const existing = existingRaw ? (JSON.parse(existingRaw) as TelegramUserRecord) : undefined;
+      const userRecord: TelegramUserRecord = existing
+        ? {
+            ...existing,
+            displayName: verifiedUser.displayName,
+            handle: verifiedUser.handle,
+            photoUrl: verifiedUser.photoUrl,
+            updatedAt: now,
+          }
+        : {
+            telegramId: tgId,
+            referralCode,
+            displayName: verifiedUser.displayName,
+            handle: verifiedUser.handle,
+            photoUrl: verifiedUser.photoUrl,
+            referredByCode: '',
+            referredByTelegramId: '',
+            referredByName: '',
+            joinedAt: now,
+            updatedAt: now,
+          };
+
+      await redisCommand(redisCfg, ['SET', `gw:code:${referralCode}`, tgId]);
+
+      if (proofInvite) {
+        await redisCommand(redisCfg, [
+          'HSETNX',
+          `gw:invites:${tgId}`,
+          proofInvite.inviteeTelegramId,
+          JSON.stringify(proofInvite),
+        ]);
+      }
+
+      let claimResult: ReferralClaimOutcome = { claimed: false };
+      if (candidateCode && (requireExplicitClaim || !userRecord.referredByTelegramId)) {
+        const cleanCode = candidateCode.trim();
+        if (!REFERRAL_CODE_REGEX.test(cleanCode)) {
+          claimResult = { claimed: false, reason: 'Invalid referral code format.' };
+        } else if (userRecord.referredByTelegramId) {
+          claimResult = {
+            claimed: false,
+            reason: 'Referral bonus already claimed for this Telegram account.',
+          };
+        } else if (userRecord.referralCode === cleanCode) {
+          claimResult = { claimed: false, reason: 'You cannot use your own referral link.' };
+        } else {
+          let referrerId = await redisCommand<string>(redisCfg, ['GET', `gw:code:${cleanCode}`]);
+          if (!referrerId) {
+            const tgMatch = /^ref_tg_(\d+)$/.exec(cleanCode);
+            if (tgMatch) {
+              referrerId = tgMatch[1];
+              await redisCommand(redisCfg, ['SET', `gw:code:${cleanCode}`, referrerId]);
+            }
+          }
+
+          if (!referrerId) {
+            claimResult = { claimed: false, reason: 'Referral code not found on Telegram sync yet.' };
+          } else if (referrerId === tgId) {
+            claimResult = { claimed: false, reason: 'You cannot refer yourself.' };
+          } else {
+            const refUserRaw = await redisCommand<string>(redisCfg, ['GET', `gw:user:${referrerId}`]);
+            const referrer: TelegramUserRecord = refUserRaw
+              ? (JSON.parse(refUserRaw) as TelegramUserRecord)
+              : {
+                  telegramId: referrerId,
+                  referralCode: cleanCode,
+                  displayName: 'Friend',
+                  handle: `@id${referrerId}`,
+                  referredByCode: '',
+                  referredByTelegramId: '',
+                  referredByName: '',
+                  joinedAt: now,
+                  updatedAt: now,
+                };
+            if (!refUserRaw) {
+              await redisCommand(redisCfg, [
+                'SET',
+                `gw:user:${referrerId}`,
+                JSON.stringify(referrer),
+              ]);
+            }
+
+            const existingRefInvitesRaw = await redisCommand(redisCfg, [
+              'HGETALL',
+              `gw:invites:${referrerId}`,
+            ]);
+            const existingRefInvites = parseRedisHashInvites(existingRefInvitesRaw);
+            const existingMatch = existingRefInvites.find(
+              (inv) => inv.inviteeTelegramId === tgId
+            );
+
+            userRecord.referredByCode = cleanCode;
+            userRecord.referredByTelegramId = referrerId;
+            userRecord.referredByName = referrer.displayName;
+            userRecord.updatedAt = now;
+
+            const rewardUsdt = existingMatch
+              ? existingMatch.rewardUsdt
+              : existingRefInvites.length < MAX_REWARDED_INVITES
+                ? REFERRAL_REWARD_USDT
+                : 0;
+
+            const inviteRecord: TelegramInviteRecord = existingMatch || {
+              id: `tg_${tgId}`,
+              referrerTelegramId: referrerId,
+              inviteeTelegramId: tgId,
+              inviteeName: userRecord.displayName,
+              inviteeHandle: userRecord.handle,
+              referralCode: cleanCode,
+              rewardUsdt,
+              joinedAt: now,
+            };
+
+            if (!existingMatch) {
+              await redisCommand(redisCfg, [
+                'HSET',
+                `gw:invites:${referrerId}`,
+                tgId,
+                JSON.stringify(inviteRecord),
+              ]);
+            }
+
+            claimResult = {
+              claimed: true,
+              referrerName: referrer.displayName,
+              referrerTelegramId: referrerId,
+              rewardUsdt,
+              shouldNotifyReferrer: !existingMatch,
+              inviteRecord,
+            };
+          }
+        }
+      }
+
+      await redisCommand(redisCfg, ['SET', `gw:user:${tgId}`, JSON.stringify(userRecord)]);
+      const myInvitesRaw = await redisCommand(redisCfg, ['HGETALL', `gw:invites:${tgId}`]);
+      return {
+        profile: userRecord,
+        invitedFriends: parseRedisHashInvites(myInvitesRaw),
+        claimResult,
+      };
+    } catch {
+      // Fallback to local/tmp file store if Redis REST is unreachable
+    }
+  }
+
+  return enqueueStoreMutation((store) => {
+    const existing = store.users[tgId];
+    const userRecord: TelegramUserRecord = existing
+      ? {
+          ...existing,
+          displayName: verifiedUser.displayName,
+          handle: verifiedUser.handle,
+          photoUrl: verifiedUser.photoUrl,
+          updatedAt: now,
+        }
+      : {
+          telegramId: tgId,
+          referralCode,
+          displayName: verifiedUser.displayName,
+          handle: verifiedUser.handle,
+          photoUrl: verifiedUser.photoUrl,
+          referredByCode: '',
+          referredByTelegramId: '',
+          referredByName: '',
+          joinedAt: now,
+          updatedAt: now,
+        };
+
+    store.users[tgId] = userRecord;
+    store.codeToTelegramId[referralCode] = tgId;
+
+    if (proofInvite) {
+      const currentList = store.invitesByReferrer[tgId] || [];
+      if (!currentList.some((inv) => inv.inviteeTelegramId === proofInvite.inviteeTelegramId)) {
+        store.invitesByReferrer[tgId] = [proofInvite, ...currentList].sort(
+          (a, b) => b.joinedAt - a.joinedAt
+        );
+      }
+    }
+
+    let claimResult: ReferralClaimOutcome = { claimed: false };
+    if (candidateCode && (requireExplicitClaim || !userRecord.referredByTelegramId)) {
+      claimResult = applyReferralClaim({
+        store,
+        invitee: userRecord,
+        candidateCode,
+      });
+    }
+
+    const invitedFriends = [...(store.invitesByReferrer[tgId] || [])].sort(
+      (a, b) => b.joinedAt - a.joinedAt
+    );
+
+    return {
+      profile: userRecord,
+      invitedFriends,
+      claimResult,
+    };
+  });
 }

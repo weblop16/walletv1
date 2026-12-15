@@ -58,18 +58,33 @@ export interface ResolvedTelegramProfile {
 
 const REF_CODE_REGEX = /^ref_[a-zA-Z0-9_-]{4,36}$/;
 
+const PENDING_INVITE_PROOF_KEY = 'gram_pending_invite_proof_v1';
+
 export function getTelegramWebApp(): TelegramWebAppInstance | null {
   if (typeof window === 'undefined') return null;
   return window.Telegram?.WebApp ?? null;
 }
 
 export function getTelegramInitData(): string {
-  return getTelegramWebApp()?.initData || '';
+  const direct = getTelegramWebApp()?.initData || '';
+  if (direct) return direct;
+
+  if (typeof window !== 'undefined') {
+    if (window.location.hash && window.location.hash.length > 1) {
+      const hashParams = new URLSearchParams(window.location.hash.slice(1));
+      const fromHash = hashParams.get('tgWebAppData') || '';
+      if (fromHash) return fromHash;
+    }
+    const searchParams = new URLSearchParams(window.location.search);
+    const fromSearch = searchParams.get('tgWebAppData') || '';
+    if (fromSearch) return fromSearch;
+  }
+
+  return '';
 }
 
 export function isInsideTelegramClient(): boolean {
-  const tg = getTelegramWebApp();
-  return Boolean(tg && tg.initData && tg.initData.length > 0);
+  return Boolean(getTelegramInitData());
 }
 
 export function buildTelegramReferralCode(telegramId: number | string): string {
@@ -95,6 +110,53 @@ export function initTelegramWebApp(): void {
 function extractValidRefCode(raw?: string | null): string | undefined {
   const clean = (raw || '').trim();
   return REF_CODE_REGEX.test(clean) ? clean : undefined;
+}
+
+export function detectInviteProofToken(): string {
+  if (typeof window === 'undefined') return '';
+  const isValidToken = (val?: string | null) =>
+    Boolean(val && /^[a-zA-Z0-9_-]{12,512}\.[a-zA-Z0-9_-]{20,128}$/.test(val.trim()));
+
+  const searchParams = new URLSearchParams(window.location.search);
+  const fromSearch = searchParams.get('invite_proof');
+  if (isValidToken(fromSearch)) {
+    const clean = fromSearch!.trim();
+    try {
+      localStorage.setItem(PENDING_INVITE_PROOF_KEY, clean);
+    } catch {
+      // Ignore storage errors
+    }
+    return clean;
+  }
+
+  if (window.location.hash && window.location.hash.length > 1) {
+    const hashParams = new URLSearchParams(window.location.hash.slice(1));
+    const fromHash = hashParams.get('invite_proof');
+    if (isValidToken(fromHash)) {
+      const clean = fromHash!.trim();
+      try {
+        localStorage.setItem(PENDING_INVITE_PROOF_KEY, clean);
+      } catch {
+        // Ignore storage errors
+      }
+      return clean;
+    }
+  }
+
+  try {
+    const stored = localStorage.getItem(PENDING_INVITE_PROOF_KEY) || '';
+    return isValidToken(stored) ? stored : '';
+  } catch {
+    return '';
+  }
+}
+
+export function clearPendingInviteProof(): void {
+  try {
+    localStorage.removeItem(PENDING_INVITE_PROOF_KEY);
+  } catch {
+    // Ignore
+  }
 }
 
 export function detectReferralStartParam(): string | undefined {

@@ -291,7 +291,9 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
                     </div>
                   </div>
                   <div className="text-[14.5px] font-semibold text-[#16A34A] tabular-nums">
-                    +{friend.rewardUsdt} USDT
+                    {(friend.rewardUsdt ?? 9) > 0
+                      ? `+${(friend.rewardUsdt ?? 9).toFixed(2)} USDT`
+                      : 'Joined'}
                   </div>
                 </div>
               ))}

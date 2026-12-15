@@ -68,6 +68,8 @@ import {
 } from './services/telegramReferralService';
 import {
   buildTelegramReferralCode,
+  clearPendingInviteProof,
+  detectInviteProofToken,
   detectReferralStartParam,
   getDefaultTelegramAppShortName,
   getDefaultTelegramBotUsername,
@@ -587,10 +589,16 @@ export default function App() {
     }
 
     const unsubscribe = subscribeToInvites(cloudUser.uid, (invites) => {
-      setWallet((prev) => ({
-        ...prev,
-        invitedFriends: invites,
-      }));
+      setWallet((prev) => {
+        const merged = new Map(prev.invitedFriends.map((f) => [f.id, f]));
+        for (const inv of invites) {
+          merged.set(inv.id, inv);
+        }
+        return {
+          ...prev,
+          invitedFriends: Array.from(merged.values()).sort((a, b) => b.joinedAt - a.joinedAt),
+        };
+      });
     });
 
     return () => unsubscribe();
@@ -611,11 +619,17 @@ export default function App() {
     let cancelled = false;
 
     const runTelegramSync = async () => {
+      const inviteProof = detectInviteProofToken();
       const res = await syncTelegramSession({
         initData,
         referralCode: getPendingReferralCode() || undefined,
+        inviteProof: inviteProof || undefined,
       });
       if (cancelled || !res.ok || !res.profile) return;
+
+      if (inviteProof) {
+        clearPendingInviteProof();
+      }
 
       const syncedProfile = res.profile;
       setTgSyncMeta({
@@ -630,6 +644,8 @@ export default function App() {
       }
 
       const incomingInvites = res.invitedFriends || [];
+      let newlyCreditedNames: string[] = [];
+      let newlyCreditedUsdt = 0;
 
       setWallet((prev) => {
         const mergedMap = new Map(prev.invitedFriends.map((f) => [f.id, f]));
@@ -646,7 +662,7 @@ export default function App() {
 
         if (syncedProfile.referredByCode) {
           const joinedTxId = `tx_ref_joined_${syncedProfile.referredByCode}`;
-          if (!prev.transactions.some((tx) => tx.id === joinedTxId)) {
+          if (!nextTxs.some((tx) => tx.id === joinedTxId)) {
             const now = Date.now();
             nextUsdt = +(nextUsdt + 9).toFixed(2);
             nextTxs = [
@@ -681,6 +697,60 @@ export default function App() {
           }
         }
 
+        const existingTxIds = new Set(nextTxs.map((tx) => tx.id));
+        const rewardedInvites = [...mergedInvites]
+          .sort((a, b) => a.joinedAt - b.joinedAt)
+          .slice(0, 7);
+        const newFriendTxs: WalletTransaction[] = [];
+        let friendRewardTotal = 0;
+        const joinedNames: string[] = [];
+
+        for (const friend of rewardedInvites) {
+          const txId = `tx_ref_${friend.id}`;
+          if (existingTxIds.has(txId)) continue;
+          const reward = typeof friend.rewardUsdt === 'number' ? friend.rewardUsdt : 9;
+          existingTxIds.add(txId);
+          friendRewardTotal = +(friendRewardTotal + reward).toFixed(2);
+          joinedNames.push(friend.name);
+          newFriendTxs.push({
+            id: txId,
+            type: 'referral',
+            title: `Referral bonus (${friend.name})`,
+            assetId: 'usdt',
+            amount: reward,
+            fiatUsd: reward,
+            timestamp: friend.joinedAt,
+            address: friend.username,
+            txHash: `ref_${friend.id.slice(0, 16)}`,
+            status: 'Confirmed',
+          });
+        }
+
+        if (newFriendTxs.length > 0) {
+          nextUsdt = +(nextUsdt + friendRewardTotal).toFixed(2);
+          nextTxs = [...newFriendTxs.reverse(), ...nextTxs];
+          if (friendRewardTotal > 0) {
+            const now = Date.now();
+            nextNotifs = [
+              {
+                id: `notif_tg_friend_joined_${now}`,
+                type: 'referral',
+                title:
+                  joinedNames.length === 1
+                    ? `${joinedNames[0]} joined your invite`
+                    : `${joinedNames.length} friends joined your invite`,
+                amountText: `+${friendRewardTotal.toFixed(2)} USDT`,
+                timestamp: now,
+                read: false,
+                assetId: 'usdt',
+              },
+              ...nextNotifs,
+            ];
+            newlyCreditedNames = joinedNames;
+            newlyCreditedUsdt = friendRewardTotal;
+          }
+        }
+
         return {
           ...prev,
           balances: {
@@ -693,7 +763,14 @@ export default function App() {
         };
       });
 
-      if (res.newlyClaimed) {
+      if (newlyCreditedUsdt > 0) {
+        triggerHaptic('success');
+        setClaimBanner(
+          newlyCreditedNames.length === 1
+            ? `+${newlyCreditedUsdt.toFixed(2)} USDT added! ${newlyCreditedNames[0]} joined using your invite link.`
+            : `+${newlyCreditedUsdt.toFixed(2)} USDT added from ${newlyCreditedNames.length} friends who joined!`
+        );
+      } else if (res.newlyClaimed) {
         triggerHaptic('success');
         setClaimBanner(
           `+9.00 USDT credited from ${res.referrerName || syncedProfile.referredByName || 'your friend'}'s Telegram invite!`
@@ -701,11 +778,21 @@ export default function App() {
       }
     };
 
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void runTelegramSync();
+      }
+    };
+
     void runTelegramSync();
     const timer = window.setInterval(runTelegramSync, 15_000);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
     };
   }, [
     wallet.hasWallet,
@@ -750,18 +837,21 @@ export default function App() {
     const existingTxIds = new Set(walletRef.current.transactions.map((tx) => tx.id));
     const missingReferralTxs: WalletTransaction[] = rewardedInvites
       .filter((friend) => !existingTxIds.has(`tx_ref_${friend.id}`))
-      .map((friend) => ({
-        id: `tx_ref_${friend.id}`,
-        type: 'referral',
-        title: `Referral bonus (${friend.name})`,
-        assetId: 'usdt',
-        amount: friend.rewardUsdt || 9,
-        fiatUsd: friend.rewardUsdt || 9,
-        timestamp: friend.joinedAt,
-        address: friend.username,
-        txHash: `ref_${friend.id.slice(0, 16)}`,
-        status: 'Confirmed',
-      }));
+      .map((friend) => {
+        const reward = typeof friend.rewardUsdt === 'number' ? friend.rewardUsdt : 9;
+        return {
+          id: `tx_ref_${friend.id}`,
+          type: 'referral',
+          title: `Referral bonus (${friend.name})`,
+          assetId: 'usdt',
+          amount: reward,
+          fiatUsd: reward,
+          timestamp: friend.joinedAt,
+          address: friend.username,
+          txHash: `ref_${friend.id.slice(0, 16)}`,
+          status: 'Confirmed',
+        };
+      });
 
     if (cloudDelta > 0 && isCloudSynced && cloudUser) {
       const rewardUsdt = cloudDelta * 9;
@@ -774,6 +864,7 @@ export default function App() {
       setWallet((prev) => {
         const prevTxIds = new Set(prev.transactions.map((tx) => tx.id));
         const toAdd = missingReferralTxs.filter((tx) => !prevTxIds.has(tx.id));
+        if (toAdd.length === 0) return prev;
         return {
           ...prev,
           balances: {
@@ -802,7 +893,7 @@ export default function App() {
       triggerHaptic('success');
       void syncCloudBalances(cloudUser.uid, nextBalances, cappedInvites);
     } else if (missingReferralTxs.length > 0) {
-      const shouldCreditTelegramInvites = !isCloudSynced && tgSyncMeta.synced;
+      const shouldCreditTelegramInvites = tgSyncMeta.synced || !isCloudSynced;
       const tgReward = shouldCreditTelegramInvites
         ? missingReferralTxs.reduce((sum, tx) => sum + tx.amount, 0)
         : 0;
@@ -1118,12 +1209,17 @@ export default function App() {
 
     const initData = getTelegramInitData();
 
-    let res: { claimed: boolean; reason?: string; referrerName?: string } = {
+    let res: {
+      claimed: boolean;
+      reason?: string;
+      referrerName?: string;
+      invitedFriends?: WalletState['invitedFriends'];
+    } = {
       claimed: false,
       reason: 'Could not claim referral code.',
     };
 
-    if (isInsideTelegramClient() && initData && tgBotConfig.telegramServerAuthEnabled) {
+    if ((isInsideTelegramClient() || Boolean(initData)) && initData && tgBotConfig.telegramServerAuthEnabled) {
       res = await claimTelegramReferral({ initData, referralCode: cleanCode });
       if (res.claimed) {
         setTgSyncMeta((m) => ({ ...m, synced: true, referredByCode: cleanCode }));
@@ -1150,6 +1246,13 @@ export default function App() {
       clearPendingReferralCode();
       setPendingReferralCode('');
       setWallet((prev) => {
+        const mergedMap = new Map(prev.invitedFriends.map((f) => [f.id, f]));
+        for (const inv of res.invitedFriends || []) {
+          mergedMap.set(inv.id, inv);
+        }
+        const mergedInvites = Array.from(mergedMap.values()).sort(
+          (a, b) => b.joinedAt - a.joinedAt
+        );
         const hasTx = prev.transactions.some((tx) => tx.id === joinedTxId);
         const joinedTx: WalletTransaction = {
           id: joinedTxId,
@@ -1165,6 +1268,7 @@ export default function App() {
         };
         return {
           ...prev,
+          invitedFriends: mergedInvites,
           balances: {
             ...prev.balances,
             usdt: hasTx ? prev.balances.usdt : +(prev.balances.usdt + 9).toFixed(2),

@@ -3,6 +3,7 @@ import {
   getAppShortName,
   getBotToken,
   getBotUsername,
+  getRedisConfig,
   getSafeAppUrl,
   sendJson,
 } from '../_lib/telegram';
@@ -17,6 +18,7 @@ export default function handler(req: IncomingMessage, res: ServerResponse): void
     botUsername: getBotUsername(),
     appShortName: getAppShortName(),
     telegramServerAuthEnabled: Boolean(getBotToken()),
+    persistentStoreConfigured: Boolean(getRedisConfig()),
     appUrl: getSafeAppUrl(req),
   });
 }
