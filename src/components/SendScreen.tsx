@@ -55,12 +55,21 @@ export const SendScreen: React.FC<SendScreenProps> = ({
   const [pinError, setPinError] = useState('');
   const [statusNotice, setStatusNotice] = useState('');
   const sendTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     return () => {
       if (sendTimerRef.current) window.clearTimeout(sendTimerRef.current);
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
     };
   }, []);
+
+  const showNotice = (msg: string) => {
+    setStatusNotice(msg);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setStatusNotice(''), 2500);
+  };
 
   const asset = assetsMap[selectedAsset];
   const balance = balances[selectedAsset] ?? 0;
@@ -82,20 +91,26 @@ export const SendScreen: React.FC<SendScreenProps> = ({
   };
 
   const handlePaste = async () => {
+    if (!navigator.clipboard?.readText) {
+      addressInputRef.current?.focus();
+      showNotice('Tap the address field and paste manually');
+      return;
+    }
+
     try {
       const clip = await navigator.clipboard.readText();
-      if (clip && clip.trim().length > 4) {
-        setToAddress(clip.trim());
-        setStatusNotice('Address pasted from clipboard');
-        setTimeout(() => setStatusNotice(''), 2000);
+      const trimmed = clip.trim();
+      if (!trimmed) {
+        addressInputRef.current?.focus();
+        showNotice('Your clipboard is empty');
         return;
       }
+      setToAddress(trimmed);
+      showNotice('Pasted from your clipboard');
     } catch {
-      // Clipboard read not available in iframe/browser; fill sample network address
+      addressInputRef.current?.focus();
+      showNotice('Clipboard access blocked — paste directly into the address field');
     }
-    setToAddress(SAMPLE_DESTINATIONS[selectedAsset]);
-    setStatusNotice(`Sample ${asset.networkShort} address filled`);
-    setTimeout(() => setStatusNotice(''), 2000);
   };
 
   const handleScanFill = () => {
@@ -368,6 +383,7 @@ export const SendScreen: React.FC<SendScreenProps> = ({
             </label>
             <div className="mt-1.5 flex items-center gap-2">
               <input
+                ref={addressInputRef}
                 id="send-to-address"
                 type="text"
                 value={toAddress}
