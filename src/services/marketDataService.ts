@@ -108,60 +108,110 @@ async function fetchKrakenOhlc(
   return rawCandles;
 }
 
-export async function fetchLiveTickers(): Promise<Partial<Record<AssetId, LiveTickerSnapshot>>> {
-  const pairs = Object.values(ASSET_PAIR_MAP)
-    .map((entry) => entry.queryPair)
-    .join(',');
-
-  const response = await fetch(`${KRAKEN_BASE}/Ticker?pair=${pairs}`);
+async function fetchCoinGeckoFallback(): Promise<Partial<Record<AssetId, LiveTickerSnapshot>>> {
+  const response = await fetch(
+    'https://api.coingecko.com/api/v3/simple/price?ids=tether,the-open-network,bitcoin,ethereum&vs_currencies=usd&include_24hr_change=true',
+    { cache: 'no-store' }
+  );
   if (!response.ok) {
-    throw new Error(`Ticker HTTP ${response.status}`);
+    throw new Error(`CoinGecko HTTP ${response.status}`);
   }
-  const payload = (await response.json()) as {
-    error?: string[];
-    result?: Record<
-      string,
-      {
-        c?: [string, string];
-        h?: [string, string];
-        l?: [string, string];
-        o?: string;
-      }
-    >;
+  const payload = (await response.json()) as Record<
+    string,
+    { usd?: number; usd_24h_change?: number }
+  >;
+
+  const mapping: Record<AssetId, string> = {
+    usdt: 'tether',
+    gram: 'the-open-network',
+    btc: 'bitcoin',
+    eth: 'ethereum',
   };
 
-  if (payload.error && payload.error.length > 0) {
-    throw new Error(payload.error.join(', '));
-  }
-
-  const result = payload.result || {};
   const updates: Partial<Record<AssetId, LiveTickerSnapshot>> = {};
-
-  (Object.keys(ASSET_PAIR_MAP) as AssetId[]).forEach((assetId) => {
-    const { tickerKeys } = ASSET_PAIR_MAP[assetId];
-    const matchedKey = tickerKeys.find((key) => result[key]);
-    const entry = matchedKey ? result[matchedKey] : undefined;
-    if (!entry) return;
-
-    const priceUsd = Number(entry.c?.[0]);
-    const high24h = Number(entry.h?.[1]);
-    const low24h = Number(entry.l?.[1]);
-    const openUsd = Number(entry.o);
-
+  (Object.keys(mapping) as AssetId[]).forEach((assetId) => {
+    const entry = payload[mapping[assetId]];
+    const priceUsd = Number(entry?.usd);
     if (!Number.isFinite(priceUsd) || priceUsd <= 0) return;
-
-    const change24hPct =
-      Number.isFinite(openUsd) && openUsd > 0
-        ? +(((priceUsd - openUsd) / openUsd) * 100).toFixed(2)
-        : 0;
-
+    const rawPct = Number(entry?.usd_24h_change);
+    const change24hPct = Number.isFinite(rawPct) ? +rawPct.toFixed(2) : 0;
     updates[assetId] = {
       priceUsd,
-      high24h: Number.isFinite(high24h) && high24h > 0 ? high24h : priceUsd,
-      low24h: Number.isFinite(low24h) && low24h > 0 ? low24h : priceUsd,
+      high24h: priceUsd,
+      low24h: priceUsd,
       change24hPct,
     };
   });
+  return updates;
+}
+
+export async function fetchLiveTickers(): Promise<Partial<Record<AssetId, LiveTickerSnapshot>>> {
+  const updates: Partial<Record<AssetId, LiveTickerSnapshot>> = {};
+
+  try {
+    const pairs = Object.values(ASSET_PAIR_MAP)
+      .map((entry) => entry.queryPair)
+      .join(',');
+
+    const response = await fetch(`${KRAKEN_BASE}/Ticker?pair=${pairs}`, { cache: 'no-store' });
+    if (response.ok) {
+      const payload = (await response.json()) as {
+        error?: string[];
+        result?: Record<
+          string,
+          {
+            c?: [string, string];
+            h?: [string, string];
+            l?: [string, string];
+            o?: string;
+          }
+        >;
+      };
+
+      if (!payload.error?.length && payload.result) {
+        const result = payload.result;
+        (Object.keys(ASSET_PAIR_MAP) as AssetId[]).forEach((assetId) => {
+          const { tickerKeys } = ASSET_PAIR_MAP[assetId];
+          const matchedKey = tickerKeys.find((key) => result[key]);
+          const entry = matchedKey ? result[matchedKey] : undefined;
+          if (!entry) return;
+
+          const priceUsd = Number(entry.c?.[0]);
+          const high24h = Number(entry.h?.[1]);
+          const low24h = Number(entry.l?.[1]);
+          const openUsd = Number(entry.o);
+
+          if (!Number.isFinite(priceUsd) || priceUsd <= 0) return;
+
+          const change24hPct =
+            Number.isFinite(openUsd) && openUsd > 0
+              ? +(((priceUsd - openUsd) / openUsd) * 100).toFixed(2)
+              : 0;
+
+          updates[assetId] = {
+            priceUsd,
+            high24h: Number.isFinite(high24h) && high24h > 0 ? high24h : priceUsd,
+            low24h: Number.isFinite(low24h) && low24h > 0 ? low24h : priceUsd,
+            change24hPct,
+          };
+        });
+      }
+    }
+  } catch {
+    // Fall through to CoinGecko fallback if Kraken fails
+  }
+
+  const missingIds = (Object.keys(ASSET_PAIR_MAP) as AssetId[]).filter((id) => !updates[id]);
+  if (missingIds.length > 0) {
+    try {
+      const fallback = await fetchCoinGeckoFallback();
+      missingIds.forEach((id) => {
+        if (fallback[id]) updates[id] = fallback[id];
+      });
+    } catch {
+      // Ignore fallback error if offline
+    }
+  }
 
   return updates;
 }

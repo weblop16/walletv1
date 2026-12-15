@@ -309,7 +309,7 @@ export default function App() {
     const refreshTickers = async () => {
       try {
         const tickers = await fetchLiveTickers();
-        if (!cancelled) {
+        if (!cancelled && Object.keys(tickers).length > 0) {
           setLiveAssets((prev) => mergeLiveTickersIntoAssets(prev, tickers));
         }
       } catch {
@@ -317,11 +317,21 @@ export default function App() {
       }
     };
 
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshTickers();
+      }
+    };
+
     void refreshTickers();
-    const timer = window.setInterval(refreshTickers, 30_000);
+    const timer = window.setInterval(refreshTickers, 15_000);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
     };
   }, []);
 
