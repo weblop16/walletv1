@@ -621,10 +621,15 @@ export default function App() {
 
     const runTelegramSync = async () => {
       const inviteProof = detectInviteProofToken();
+      const welcomeBonus =
+        walletRef.current.bonusClaimed && walletRef.current.welcomeBonusAmount > 0
+          ? walletRef.current.welcomeBonusAmount
+          : undefined;
       const res = await syncTelegramSession({
         initData,
         referralCode: getPendingReferralCode() || undefined,
         inviteProof: inviteProof || undefined,
+        welcomeBonusAmount: welcomeBonus,
       });
       if (cancelled || !res.ok || !res.profile) return;
 

@@ -4,9 +4,12 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
 import {
+  buildStartBotMessage,
   getRedisConfig,
   processTelegramSessionMutation,
+  recordBotStartReferral,
   resolveBotUsername,
+  sendWelcomeBonusNotification,
 } from './api/_lib/telegram';
 
 dotenv.config();
@@ -32,6 +35,7 @@ interface TelegramUserRecord {
   referredByName: string;
   joinedAt: number;
   updatedAt: number;
+  welcomeNotifiedAt?: number;
 }
 
 interface TelegramInviteRecord {
@@ -49,6 +53,7 @@ interface TelegramReferralStore {
   users: Record<string, TelegramUserRecord>;
   codeToTelegramId: Record<string, string>;
   invitesByReferrer: Record<string, TelegramInviteRecord[]>;
+  pendingRefs?: Record<string, string>;
 }
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -200,12 +205,14 @@ async function readStore(): Promise<TelegramReferralStore> {
       users: parsed.users || {},
       codeToTelegramId: parsed.codeToTelegramId || {},
       invitesByReferrer: parsed.invitesByReferrer || {},
+      pendingRefs: parsed.pendingRefs || {},
     };
   } catch {
     return {
       users: {},
       codeToTelegramId: {},
       invitesByReferrer: {},
+      pendingRefs: {},
     };
   }
 }
@@ -513,6 +520,7 @@ async function startServer() {
       initData?: string;
       referralCode?: string;
       inviteProof?: string;
+      welcomeBonusAmount?: number;
     };
     const verified = verifyTelegramInitData(body.initData || '', botToken);
     if (!verified) {
@@ -527,6 +535,13 @@ async function startServer() {
     const tgId = String(verified.user.id);
     const referralCode = `ref_tg_${tgId}`;
     const candidateCode = (verified.startParam || body.referralCode || '').trim();
+    const safeWelcomeBonus =
+      typeof body.welcomeBonusAmount === 'number' &&
+      Number.isFinite(body.welcomeBonusAmount) &&
+      body.welcomeBonusAmount > 0 &&
+      body.welcomeBonusAmount <= 100000
+        ? +body.welcomeBonusAmount.toFixed(2)
+        : 0;
     const proofInvite = body.inviteProof ? verifyInviteProof(body.inviteProof, botToken, tgId) : null;
 
     const outcome = getRedisConfig()
@@ -534,6 +549,7 @@ async function startServer() {
           verifiedUser: verified.user,
           candidateCode,
           inviteProof: body.inviteProof,
+          welcomeBonusAmount: safeWelcomeBonus || undefined,
           botToken,
           requireExplicitClaim: false,
         })
@@ -573,6 +589,14 @@ async function startServer() {
             }
           }
 
+          let effectiveCandidateCode = candidateCode;
+          if (!effectiveCandidateCode && !userRecord.referredByTelegramId) {
+            const pendingRef = store.pendingRefs?.[tgId];
+            if (pendingRef && REFERRAL_CODE_REGEX.test(pendingRef.trim())) {
+              effectiveCandidateCode = pendingRef.trim();
+            }
+          }
+
           let claimResult: {
             claimed: boolean;
             referrerName?: string;
@@ -580,22 +604,52 @@ async function startServer() {
             rewardUsdt?: number;
             shouldNotifyReferrer?: boolean;
             inviteRecord?: TelegramInviteRecord;
+            reason?: string;
           } = { claimed: false };
 
-          if (candidateCode && !userRecord.referredByTelegramId) {
+          if (effectiveCandidateCode && !userRecord.referredByTelegramId) {
             claimResult = applyReferralClaim({
               store,
               invitee: userRecord,
-              candidateCode,
+              candidateCode: effectiveCandidateCode,
             });
+          }
+
+          if (
+            store.pendingRefs?.[tgId] &&
+            (claimResult.claimed ||
+              userRecord.referredByTelegramId ||
+              effectiveCandidateCode === userRecord.referralCode ||
+              claimResult.reason === 'You cannot refer yourself.')
+          ) {
+            delete store.pendingRefs[tgId];
+          }
+
+          let shouldNotifyWelcomeBonus = false;
+          if (safeWelcomeBonus > 0 && !userRecord.welcomeNotifiedAt) {
+            userRecord.welcomeNotifiedAt = now;
+            shouldNotifyWelcomeBonus = true;
           }
 
           return {
             profile: userRecord,
             invitedFriends: store.invitesByReferrer[tgId] || [],
             claimResult,
+            shouldNotifyWelcomeBonus,
+            welcomeBonusAmount: shouldNotifyWelcomeBonus ? safeWelcomeBonus : undefined,
           };
         });
+
+    const appBase = getSafeAppUrl(req);
+
+    if (outcome.shouldNotifyWelcomeBonus && outcome.welcomeBonusAmount) {
+      await sendWelcomeBonusNotification({
+        botToken,
+        telegramId: outcome.profile.telegramId,
+        amountUsdt: outcome.welcomeBonusAmount,
+        appBase,
+      });
+    }
 
     if (
       outcome.claimResult.claimed &&
@@ -608,7 +662,7 @@ async function startServer() {
         invitee: outcome.profile,
         rewardUsdt: outcome.claimResult.rewardUsdt ?? REFERRAL_REWARD_USDT,
         inviteRecord: outcome.claimResult.inviteRecord,
-        appBase: getSafeAppUrl(req),
+        appBase,
       });
     }
 
@@ -745,30 +799,73 @@ async function startServer() {
       if (text.startsWith('/start')) {
         const payload = text.replace(/^\/start(@\S+)?\s*/, '').trim();
         const validRef = REFERRAL_CODE_REGEX.test(payload) ? payload : '';
+
+        if (validRef && msg.from?.id) {
+          if (getRedisConfig()) {
+            await recordBotStartReferral({
+              telegramId: msg.from.id,
+              firstName: msg.from.first_name,
+              lastName: msg.from.last_name,
+              username: msg.from.username,
+              referralCode: validRef,
+            });
+          } else {
+            const tgId = String(msg.from.id);
+            const ownCode = `ref_tg_${tgId}`;
+            const firstName = String(msg.from.first_name || '').trim().slice(0, 64);
+            const lastName = String(msg.from.last_name || '').trim().slice(0, 64);
+            const username = String(msg.from.username || '').replace(/^@/, '').trim().slice(0, 64);
+            const displayName =
+              [firstName, lastName].filter(Boolean).join(' ').trim() || username || `User ${tgId}`;
+            const handle = username ? `@${username}` : `@id${tgId}`;
+            const now = Date.now();
+            await enqueueStoreMutation((store) => {
+              store.codeToTelegramId[ownCode] = tgId;
+              if (!store.users[tgId]) {
+                store.users[tgId] = {
+                  telegramId: tgId,
+                  referralCode: ownCode,
+                  displayName,
+                  handle,
+                  referredByCode: '',
+                  referredByTelegramId: '',
+                  referredByName: '',
+                  joinedAt: now,
+                  updatedAt: now,
+                };
+              }
+              if (!store.users[tgId].referredByTelegramId && validRef !== ownCode) {
+                if (!store.pendingRefs) store.pendingRefs = {};
+                store.pendingRefs[tgId] = validRef;
+              }
+            });
+          }
+        }
+
         const appBase = getSafeAppUrl(req);
         const webAppUrl = validRef
           ? `${appBase}/?startapp=${encodeURIComponent(validRef)}`
           : appBase;
 
-        const firstName = msg.from?.first_name || 'there';
-        const greeting = validRef
-          ? `Hi ${firstName}! Open Gram Wallet below to claim your +9.00 USDT invite bonus and welcome gift.`
-          : `Hi ${firstName}! Open Gram Wallet below to manage USDT, GRAM, BTC, and ETH inside Telegram.`;
-
-        void callTelegramBotApi(botToken, 'sendMessage', {
+        const messagePayload: Record<string, unknown> = {
           chat_id: msg.chat.id,
-          text: greeting,
-          reply_markup: {
+          text: buildStartBotMessage(),
+          parse_mode: 'HTML',
+        };
+        if (webAppUrl.startsWith('https://')) {
+          messagePayload.reply_markup = {
             inline_keyboard: [
               [
                 {
-                  text: validRef ? 'Claim +9 USDT & Open Wallet' : 'Open Gram Wallet',
+                  text: '💎 Open Wallet',
                   web_app: { url: webAppUrl },
                 },
               ],
             ],
-          },
-        });
+          };
+        }
+
+        await callTelegramBotApi(botToken, 'sendMessage', messagePayload);
       }
     }
 

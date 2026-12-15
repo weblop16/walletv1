@@ -7,6 +7,7 @@ import {
   REFERRAL_REWARD_USDT,
   sendFriendJoinedNotification,
   sendJson,
+  sendWelcomeBonusNotification,
   verifyTelegramInitData,
 } from '../_lib/telegram';
 
@@ -33,6 +34,7 @@ export default async function handler(
     initData?: string;
     referralCode?: string;
     inviteProof?: string;
+    welcomeBonusAmount?: number;
   }>(req);
   const verified = verifyTelegramInitData(body.initData || '', botToken);
   if (!verified) {
@@ -49,9 +51,21 @@ export default async function handler(
     verifiedUser: verified.user,
     candidateCode,
     inviteProof: body.inviteProof,
+    welcomeBonusAmount: body.welcomeBonusAmount,
     botToken,
     requireExplicitClaim: false,
   });
+
+  const appBase = getSafeAppUrl(req);
+
+  if (outcome.shouldNotifyWelcomeBonus && outcome.welcomeBonusAmount) {
+    await sendWelcomeBonusNotification({
+      botToken,
+      telegramId: outcome.profile.telegramId,
+      amountUsdt: outcome.welcomeBonusAmount,
+      appBase,
+    });
+  }
 
   if (
     outcome.claimResult.claimed &&
@@ -64,7 +78,7 @@ export default async function handler(
       invitee: outcome.profile,
       rewardUsdt: outcome.claimResult.rewardUsdt ?? REFERRAL_REWARD_USDT,
       inviteRecord: outcome.claimResult.inviteRecord,
-      appBase: getSafeAppUrl(req),
+      appBase,
     });
   }
 

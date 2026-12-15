@@ -317,7 +317,8 @@ export function getInviteLink(
   const botUsername =
     (options?.botUsername || getDefaultTelegramBotUsername()).replace(/^@/, '').trim() ||
     'walletwebapp_bot';
-  if (options?.mode === 'bot_start') {
+  const mode = options?.mode ?? 'bot_start';
+  if (mode === 'bot_start') {
     return `https://t.me/${botUsername}?start=${encodeURIComponent(referralCode)}`;
   }
   const shortName =

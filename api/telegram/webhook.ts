@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  buildStartBotMessage,
   callTelegramBotApi,
   getBotToken,
   getSafeAppUrl,
   getWebhookSecret,
   readJsonBody,
+  recordBotStartReferral,
   REFERRAL_CODE_REGEX,
   sendJson,
 } from '../_lib/telegram';
@@ -45,29 +47,41 @@ export default async function handler(
     if (text.startsWith('/start')) {
       const payload = text.replace(/^\/start(@\S+)?\s*/, '').trim();
       const validRef = REFERRAL_CODE_REGEX.test(payload) ? payload : '';
+
+      if (validRef && msg.from?.id) {
+        await recordBotStartReferral({
+          telegramId: msg.from.id,
+          firstName: msg.from.first_name,
+          lastName: msg.from.last_name,
+          username: msg.from.username,
+          referralCode: validRef,
+        });
+      }
+
       const appBase = getSafeAppUrl(req);
       const webAppUrl = validRef
         ? `${appBase}/?startapp=${encodeURIComponent(validRef)}`
         : appBase;
-      const firstName = msg.from?.first_name || 'there';
-      const greeting = validRef
-        ? `Hi ${firstName}! Open Gram Wallet below to claim your +9.00 USDT invite bonus and welcome gift.`
-        : `Hi ${firstName}! Open Gram Wallet below to manage USDT, GRAM, BTC, and ETH inside Telegram.`;
 
-      await callTelegramBotApi(botToken, 'sendMessage', {
+      const messagePayload: Record<string, unknown> = {
         chat_id: msg.chat.id,
-        text: greeting,
-        reply_markup: {
+        text: buildStartBotMessage(),
+        parse_mode: 'HTML',
+      };
+      if (webAppUrl.startsWith('https://')) {
+        messagePayload.reply_markup = {
           inline_keyboard: [
             [
               {
-                text: validRef ? 'Claim +9 USDT & Open Wallet' : 'Open Gram Wallet',
+                text: '💎 Open Wallet',
                 web_app: { url: webAppUrl },
               },
             ],
           ],
-        },
-      });
+        };
+      }
+
+      await callTelegramBotApi(botToken, 'sendMessage', messagePayload);
     }
   }
 

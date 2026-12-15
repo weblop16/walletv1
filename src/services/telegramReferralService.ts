@@ -91,6 +91,7 @@ export async function syncTelegramSession(params: {
   initData: string;
   referralCode?: string;
   inviteProof?: string;
+  welcomeBonusAmount?: number;
 }): Promise<TelegramSyncResponse> {
   try {
     const res = await fetch('/api/telegram/sync', {

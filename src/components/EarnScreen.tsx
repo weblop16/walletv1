@@ -52,7 +52,7 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
   onRefreshInvites,
 }) => {
   const [copied, setCopied] = useState(false);
-  const [linkMode, setLinkMode] = useState<TelegramInviteLinkMode>('miniapp');
+  const [linkMode, setLinkMode] = useState<TelegramInviteLinkMode>('bot_start');
   const [sharedNotice, setSharedNotice] = useState('');
   const [manualCode, setManualCode] = useState(pendingReferralCode || '');
   const [claimStatus, setClaimStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -190,8 +190,8 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
             <div className="inline-flex items-center p-0.5 rounded-lg bg-[#F3F4F6] text-[11.5px] font-semibold">
               {(
                 [
-                  { id: 'miniapp', label: 'Mini App' },
                   { id: 'bot_start', label: 'Bot /start' },
+                  { id: 'miniapp', label: 'Mini App' },
                 ] as { id: TelegramInviteLinkMode; label: string }[]
               ).map((modeOption) => (
                 <button
