@@ -27,6 +27,7 @@ export default async function handler(
     const a = Buffer.from(provided, 'utf8');
     const b = Buffer.from(webhookSecret, 'utf8');
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      console.warn('Telegram webhook rejected (401): missing or mismatched secret token header.');
       sendJson(res, 401, { ok: false });
       return;
     }
@@ -44,8 +45,8 @@ export default async function handler(
   const msg = update.message;
   if (botToken && msg?.chat?.id && typeof msg.text === 'string') {
     const text = msg.text.trim();
-    if (text.startsWith('/start')) {
-      const payload = text.replace(/^\/start(@\S+)?\s*/, '').trim();
+    if (/^\/start(?:@\S+)?(?:\s|$)/i.test(text)) {
+      const payload = text.replace(/^\/start(?:@\S+)?\s*/i, '').trim();
       const validRef = REFERRAL_CODE_REGEX.test(payload) ? payload : '';
 
       if (validRef && msg.from?.id) {

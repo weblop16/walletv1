@@ -6,6 +6,7 @@ import express from 'express';
 import {
   buildStartBotMessage,
   getRedisConfig,
+  getTelegramWebhookInfo,
   processTelegramSessionMutation,
   recordBotStartReferral,
   resolveBotUsername,
@@ -247,16 +248,33 @@ async function callTelegramBotApi(
   botToken: string,
   method: 'sendMessage',
   payload: Record<string, unknown>
-): Promise<void> {
-  if (!botToken) return;
+): Promise<boolean> {
+  if (!botToken) return false;
   try {
-    await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/${method}`, {
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-  } catch {
-    // Non-fatal notification failure
+    if (res.ok) return true;
+    const errText = await res.text().catch(() => '');
+    console.error('Telegram API sendMessage failed:', res.status, errText);
+    if (res.status === 400 && payload.reply_markup) {
+      const { reply_markup: _dropped, ...fallbackPayload } = payload;
+      const retryRes = await fetch(
+        `https://api.telegram.org/bot${encodeURIComponent(botToken)}/${method}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(fallbackPayload),
+        }
+      );
+      return retryRes.ok;
+    }
+    return false;
+  } catch (err) {
+    console.error('Telegram API request failed:', err);
+    return false;
   }
 }
 
@@ -496,12 +514,16 @@ async function startServer() {
   app.get('/api/telegram/config', async (req, res) => {
     const botToken = getBotToken();
     const botUsername = await resolveBotUsername(botToken);
+    const checkWebhook = req.query.checkWebhook === '1';
+    const webhookInfo = checkWebhook && botToken ? await getTelegramWebhookInfo(botToken) : undefined;
     res.json({
       botUsername,
       appShortName: getAppShortName(),
       telegramServerAuthEnabled: Boolean(botToken),
+      webhookSecretConfigured: Boolean(getWebhookSecret()),
       persistentStoreConfigured: Boolean(getRedisConfig()),
       appUrl: getSafeAppUrl(req),
+      ...(webhookInfo ? { webhookInfo } : {}),
     });
   });
 
@@ -779,6 +801,7 @@ async function startServer() {
       const a = Buffer.from(provided, 'utf8');
       const b = Buffer.from(webhookSecret, 'utf8');
       if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        console.warn('Telegram webhook rejected (401): missing or mismatched secret token header.');
         res.status(401).json({ ok: false });
         return;
       }
@@ -796,8 +819,8 @@ async function startServer() {
     const msg = update.message;
     if (botToken && msg?.chat?.id && typeof msg.text === 'string') {
       const text = msg.text.trim();
-      if (text.startsWith('/start')) {
-        const payload = text.replace(/^\/start(@\S+)?\s*/, '').trim();
+      if (/^\/start(?:@\S+)?(?:\s|$)/i.test(text)) {
+        const payload = text.replace(/^\/start(?:@\S+)?\s*/i, '').trim();
         const validRef = REFERRAL_CODE_REGEX.test(payload) ? payload : '';
 
         if (validRef && msg.from?.id) {

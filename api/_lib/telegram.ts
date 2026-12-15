@@ -472,16 +472,64 @@ export async function callTelegramBotApi(
   botToken: string,
   method: 'sendMessage',
   payload: Record<string, unknown>
-): Promise<void> {
-  if (!botToken) return;
+): Promise<boolean> {
+  if (!botToken) return false;
   try {
-    await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/${method}`, {
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+    if (res.ok) return true;
+    const errText = await res.text().catch(() => '');
+    console.error('Telegram API sendMessage failed:', res.status, errText);
+    if (res.status === 400 && payload.reply_markup) {
+      const { reply_markup: _dropped, ...fallbackPayload } = payload;
+      const retryRes = await fetch(
+        `https://api.telegram.org/bot${encodeURIComponent(botToken)}/${method}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(fallbackPayload),
+        }
+      );
+      return retryRes.ok;
+    }
+    return false;
+  } catch (err) {
+    console.error('Telegram API request failed:', err);
+    return false;
+  }
+}
+
+export async function getTelegramWebhookInfo(botToken: string): Promise<{
+  url: string;
+  pendingUpdateCount: number;
+  lastErrorDate?: number;
+  lastErrorMessage?: string;
+} | null> {
+  if (!botToken) return null;
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/getWebhookInfo`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      ok?: boolean;
+      result?: {
+        url?: string;
+        pending_update_count?: number;
+        last_error_date?: number;
+        last_error_message?: string;
+      };
+    };
+    if (!data?.ok || !data.result) return null;
+    return {
+      url: data.result.url || '',
+      pendingUpdateCount: data.result.pending_update_count || 0,
+      lastErrorDate: data.result.last_error_date,
+      lastErrorMessage: data.result.last_error_message,
+    };
   } catch {
-    // Non-fatal notification failure
+    return null;
   }
 }
 

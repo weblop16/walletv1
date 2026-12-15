@@ -4,6 +4,8 @@ import {
   getBotToken,
   getRedisConfig,
   getSafeAppUrl,
+  getTelegramWebhookInfo,
+  getWebhookSecret,
   resolveBotUsername,
   sendJson,
 } from '../_lib/telegram';
@@ -19,12 +21,16 @@ export default async function handler(
 
   const botToken = getBotToken();
   const botUsername = await resolveBotUsername(botToken);
+  const checkWebhook = Boolean(req.url && req.url.includes('checkWebhook=1'));
+  const webhookInfo = checkWebhook && botToken ? await getTelegramWebhookInfo(botToken) : undefined;
 
   sendJson(res, 200, {
     botUsername,
     appShortName: getAppShortName(),
     telegramServerAuthEnabled: Boolean(botToken),
+    webhookSecretConfigured: Boolean(getWebhookSecret()),
     persistentStoreConfigured: Boolean(getRedisConfig()),
     appUrl: getSafeAppUrl(req),
+    ...(webhookInfo ? { webhookInfo } : {}),
   });
 }
