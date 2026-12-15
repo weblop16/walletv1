@@ -9,7 +9,7 @@ import {
   sendJson,
   sendWelcomeBonusNotification,
   verifyTelegramInitData,
-} from '../_lib/telegram';
+} from '../_lib/telegram.js';
 
 export default async function handler(
   req: IncomingMessage & { body?: unknown },

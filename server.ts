@@ -11,7 +11,7 @@ import {
   recordBotStartReferral,
   resolveBotUsername,
   sendWelcomeBonusNotification,
-} from './api/_lib/telegram';
+} from './api/_lib/telegram.js';
 
 dotenv.config();
 
