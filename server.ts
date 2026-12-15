@@ -3,6 +3,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
+import {
+  getRedisConfig,
+  processTelegramSessionMutation,
+  resolveBotUsername,
+} from './api/_lib/telegram';
 
 dotenv.config();
 
@@ -481,11 +486,14 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
 
-  app.get('/api/telegram/config', (req, res) => {
+  app.get('/api/telegram/config', async (req, res) => {
+    const botToken = getBotToken();
+    const botUsername = await resolveBotUsername(botToken);
     res.json({
-      botUsername: getBotUsername(),
+      botUsername,
       appShortName: getAppShortName(),
-      telegramServerAuthEnabled: Boolean(getBotToken()),
+      telegramServerAuthEnabled: Boolean(botToken),
+      persistentStoreConfigured: Boolean(getRedisConfig()),
       appUrl: getSafeAppUrl(req),
     });
   });
@@ -521,65 +529,73 @@ async function startServer() {
     const candidateCode = (verified.startParam || body.referralCode || '').trim();
     const proofInvite = body.inviteProof ? verifyInviteProof(body.inviteProof, botToken, tgId) : null;
 
-    const outcome = await enqueueStoreMutation((store) => {
-      const now = Date.now();
-      const existing = store.users[tgId];
-      const userRecord: TelegramUserRecord = existing
-        ? {
-            ...existing,
-            displayName: verified.user.displayName,
-            handle: verified.user.handle,
-            photoUrl: verified.user.photoUrl,
-            updatedAt: now,
-          }
-        : {
-            telegramId: tgId,
-            referralCode,
-            displayName: verified.user.displayName,
-            handle: verified.user.handle,
-            photoUrl: verified.user.photoUrl,
-            referredByCode: '',
-            referredByTelegramId: '',
-            referredByName: '',
-            joinedAt: now,
-            updatedAt: now,
-          };
-
-      store.users[tgId] = userRecord;
-      store.codeToTelegramId[referralCode] = tgId;
-
-      if (proofInvite) {
-        const currentList = store.invitesByReferrer[tgId] || [];
-        if (!currentList.some((inv) => inv.inviteeTelegramId === proofInvite.inviteeTelegramId)) {
-          store.invitesByReferrer[tgId] = [proofInvite, ...currentList].sort(
-            (a, b) => b.joinedAt - a.joinedAt
-          );
-        }
-      }
-
-      let claimResult: {
-        claimed: boolean;
-        referrerName?: string;
-        referrerTelegramId?: string;
-        rewardUsdt?: number;
-        shouldNotifyReferrer?: boolean;
-        inviteRecord?: TelegramInviteRecord;
-      } = { claimed: false };
-
-      if (candidateCode && !userRecord.referredByTelegramId) {
-        claimResult = applyReferralClaim({
-          store,
-          invitee: userRecord,
+    const outcome = getRedisConfig()
+      ? await processTelegramSessionMutation({
+          verifiedUser: verified.user,
           candidateCode,
-        });
-      }
+          inviteProof: body.inviteProof,
+          botToken,
+          requireExplicitClaim: false,
+        })
+      : await enqueueStoreMutation((store) => {
+          const now = Date.now();
+          const existing = store.users[tgId];
+          const userRecord: TelegramUserRecord = existing
+            ? {
+                ...existing,
+                displayName: verified.user.displayName,
+                handle: verified.user.handle,
+                photoUrl: verified.user.photoUrl,
+                updatedAt: now,
+              }
+            : {
+                telegramId: tgId,
+                referralCode,
+                displayName: verified.user.displayName,
+                handle: verified.user.handle,
+                photoUrl: verified.user.photoUrl,
+                referredByCode: '',
+                referredByTelegramId: '',
+                referredByName: '',
+                joinedAt: now,
+                updatedAt: now,
+              };
 
-      return {
-        profile: userRecord,
-        invitedFriends: store.invitesByReferrer[tgId] || [],
-        claimResult,
-      };
-    });
+          store.users[tgId] = userRecord;
+          store.codeToTelegramId[referralCode] = tgId;
+
+          if (proofInvite) {
+            const currentList = store.invitesByReferrer[tgId] || [];
+            if (!currentList.some((inv) => inv.inviteeTelegramId === proofInvite.inviteeTelegramId)) {
+              store.invitesByReferrer[tgId] = [proofInvite, ...currentList].sort(
+                (a, b) => b.joinedAt - a.joinedAt
+              );
+            }
+          }
+
+          let claimResult: {
+            claimed: boolean;
+            referrerName?: string;
+            referrerTelegramId?: string;
+            rewardUsdt?: number;
+            shouldNotifyReferrer?: boolean;
+            inviteRecord?: TelegramInviteRecord;
+          } = { claimed: false };
+
+          if (candidateCode && !userRecord.referredByTelegramId) {
+            claimResult = applyReferralClaim({
+              store,
+              invitee: userRecord,
+              candidateCode,
+            });
+          }
+
+          return {
+            profile: userRecord,
+            invitedFriends: store.invitesByReferrer[tgId] || [],
+            claimResult,
+          };
+        });
 
     if (
       outcome.claimResult.claimed &&
@@ -631,45 +647,52 @@ async function startServer() {
     const referralCode = `ref_tg_${tgId}`;
     const candidateCode = (body.referralCode || '').trim();
 
-    const outcome = await enqueueStoreMutation((store) => {
-      const now = Date.now();
-      const existing = store.users[tgId];
-      const userRecord: TelegramUserRecord = existing
-        ? {
-            ...existing,
-            displayName: verified.user.displayName,
-            handle: verified.user.handle,
-            photoUrl: verified.user.photoUrl,
-            updatedAt: now,
-          }
-        : {
-            telegramId: tgId,
-            referralCode,
-            displayName: verified.user.displayName,
-            handle: verified.user.handle,
-            photoUrl: verified.user.photoUrl,
-            referredByCode: '',
-            referredByTelegramId: '',
-            referredByName: '',
-            joinedAt: now,
-            updatedAt: now,
+    const outcome = getRedisConfig()
+      ? await processTelegramSessionMutation({
+          verifiedUser: verified.user,
+          candidateCode,
+          botToken,
+          requireExplicitClaim: true,
+        })
+      : await enqueueStoreMutation((store) => {
+          const now = Date.now();
+          const existing = store.users[tgId];
+          const userRecord: TelegramUserRecord = existing
+            ? {
+                ...existing,
+                displayName: verified.user.displayName,
+                handle: verified.user.handle,
+                photoUrl: verified.user.photoUrl,
+                updatedAt: now,
+              }
+            : {
+                telegramId: tgId,
+                referralCode,
+                displayName: verified.user.displayName,
+                handle: verified.user.handle,
+                photoUrl: verified.user.photoUrl,
+                referredByCode: '',
+                referredByTelegramId: '',
+                referredByName: '',
+                joinedAt: now,
+                updatedAt: now,
+              };
+
+          store.users[tgId] = userRecord;
+          store.codeToTelegramId[referralCode] = tgId;
+
+          const claimResult = applyReferralClaim({
+            store,
+            invitee: userRecord,
+            candidateCode,
+          });
+
+          return {
+            profile: userRecord,
+            invitedFriends: store.invitesByReferrer[tgId] || [],
+            claimResult,
           };
-
-      store.users[tgId] = userRecord;
-      store.codeToTelegramId[referralCode] = tgId;
-
-      const claimResult = applyReferralClaim({
-        store,
-        invitee: userRecord,
-        candidateCode,
-      });
-
-      return {
-        profile: userRecord,
-        invitedFriends: store.invitesByReferrer[tgId] || [],
-        claimResult,
-      };
-    });
+        });
 
     if (
       outcome.claimResult.claimed &&

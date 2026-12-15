@@ -94,6 +94,40 @@ export function getBotUsername(): string {
   return raw.replace(/^@/, '').trim() || 'walletwebapp_bot';
 }
 
+declare global {
+  var __gramWalletBotUsernameCache: { tokenHash: string; username: string; fetchedAt: number } | undefined;
+}
+
+export async function resolveBotUsername(botToken: string): Promise<string> {
+  const fallback = getBotUsername();
+  if (!botToken) return fallback;
+
+  const tokenHash = crypto.createHash('sha256').update(botToken).digest('hex').slice(0, 16);
+  const cached = globalThis.__gramWalletBotUsernameCache;
+  if (cached && cached.tokenHash === tokenHash && Date.now() - cached.fetchedAt < 3600_000) {
+    return cached.username;
+  }
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/getMe`);
+    if (res.ok) {
+      const data = (await res.json()) as { ok?: boolean; result?: { username?: string } };
+      const liveUsername = data?.result?.username?.replace(/^@/, '').trim();
+      if (data?.ok && liveUsername) {
+        globalThis.__gramWalletBotUsernameCache = {
+          tokenHash,
+          username: liveUsername,
+          fetchedAt: Date.now(),
+        };
+        return liveUsername;
+      }
+    }
+  } catch {
+    // Fallback to configured env username
+  }
+  return fallback;
+}
+
 export function getAppShortName(): string {
   return (
     process.env.VITE_TELEGRAM_APP_SHORT_NAME ||

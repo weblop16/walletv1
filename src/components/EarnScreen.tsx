@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  RefreshCw,
   Send as SendIcon,
   Sparkles,
   Users,
@@ -31,6 +32,7 @@ interface EarnScreenProps {
   showBackButton?: boolean;
   onBack: () => void;
   onClaimManualCode: (code: string) => Promise<{ claimed: boolean; reason?: string; referrerName?: string }>;
+  onRefreshInvites?: () => Promise<void>;
 }
 
 export const EarnScreen: React.FC<EarnScreenProps> = ({
@@ -47,6 +49,7 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
   showBackButton = true,
   onBack,
   onClaimManualCode,
+  onRefreshInvites,
 }) => {
   const [copied, setCopied] = useState(false);
   const [linkMode, setLinkMode] = useState<TelegramInviteLinkMode>('miniapp');
@@ -54,6 +57,7 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
   const [manualCode, setManualCode] = useState(pendingReferralCode || '');
   const [claimStatus, setClaimStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [isClaiming, setIsClaiming] = useState(false);
+  const [isRefreshingInvites, setIsRefreshingInvites] = useState(false);
 
   const effectiveCode =
     referralCode || (telegramId ? buildTelegramReferralCode(telegramId) : '');
@@ -270,6 +274,25 @@ export const EarnScreen: React.FC<EarnScreenProps> = ({
           <h3 className="text-[14px] font-semibold text-[#6B7280] tabular-nums">
             Your invites · {invitedFriends.length}
           </h3>
+          {onRefreshInvites && isInsideTelegram && (
+            <button
+              type="button"
+              disabled={isRefreshingInvites}
+              onClick={async () => {
+                if (isRefreshingInvites) return;
+                setIsRefreshingInvites(true);
+                try {
+                  await onRefreshInvites();
+                } finally {
+                  setIsRefreshingInvites(false);
+                }
+              }}
+              className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#2393F8] hover:text-[#1B84E3] disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingInvites ? 'animate-spin' : ''}`} />
+              <span>{isRefreshingInvites ? 'Checking...' : 'Refresh'}</span>
+            </button>
+          )}
         </div>
 
         <div className="bg-white rounded-[20px] shadow-[0_1px_3px_rgba(16,24,40,0.05)] border border-black/[0.04] overflow-hidden">

@@ -8,6 +8,7 @@ export interface TelegramBotPublicConfig {
   botUsername: string;
   appShortName: string;
   telegramServerAuthEnabled: boolean;
+  persistentStoreConfigured?: boolean;
   appUrl?: string;
 }
 
@@ -78,6 +79,7 @@ export async function fetchTelegramBotConfig(): Promise<TelegramBotPublicConfig>
       appShortName:
         typeof data.appShortName === 'string' ? data.appShortName : fallback.appShortName,
       telegramServerAuthEnabled: Boolean(data.telegramServerAuthEnabled),
+      persistentStoreConfigured: Boolean(data.persistentStoreConfigured),
       appUrl: data.appUrl,
     };
   } catch {

@@ -305,6 +305,7 @@ export default function App() {
   const creditedInviteCountRef = useRef<number>(0);
   const walletRef = useRef(wallet);
   walletRef.current = wallet;
+  const telegramSyncFnRef = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     initTelegramWebApp();
@@ -784,12 +785,14 @@ export default function App() {
       }
     };
 
+    telegramSyncFnRef.current = runTelegramSync;
     void runTelegramSync();
     const timer = window.setInterval(runTelegramSync, 15_000);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
     return () => {
       cancelled = true;
+      telegramSyncFnRef.current = null;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
@@ -800,6 +803,12 @@ export default function App() {
     tgProfile.telegramId,
     tgBotConfig.telegramServerAuthEnabled,
   ]);
+
+  useEffect(() => {
+    if ((activeTab === 'earn' || activeTab === 'wallet') && telegramSyncFnRef.current) {
+      void telegramSyncFnRef.current();
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (
@@ -1752,6 +1761,9 @@ export default function App() {
               showBackButton={true}
               onBack={() => setActiveTab('wallet')}
               onClaimManualCode={handleClaimManualCode}
+              onRefreshInvites={async () => {
+                await telegramSyncFnRef.current?.();
+              }}
             />
           ) : (
             <ProfileScreen
@@ -1806,6 +1818,9 @@ export default function App() {
                 showBackButton={false}
                 onBack={() => setActiveTab('wallet')}
                 onClaimManualCode={handleClaimManualCode}
+                onRefreshInvites={async () => {
+                  await telegramSyncFnRef.current?.();
+                }}
               />
             )}
             {activeTab === 'profile' && (
